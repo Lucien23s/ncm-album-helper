@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.64
+// @version      2.0.65
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.64";
+  const SCRIPT_VERSION = "2.0.65";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.64" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.65" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5535,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.64",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.65",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -12915,6 +12915,12 @@
     }
     .format-card-controls select { width: auto; min-width: 360px; max-width: 100%; padding: 6px 10px; font-size: 13px; }
     .format-card-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .btn-fmt-done {
+      background: #ecfdf3 !important; border-color: #86efac !important; color: #15803d !important; font-weight: 600 !important;
+    }
+    .btn-fmt-done:hover {
+      background: #dcfce7 !important; border-color: #4ade80 !important; color: #166534 !important;
+    }
     .format-restore-row {
       display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
       margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0; font-size: 12px; color: #64748b;
@@ -13356,7 +13362,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.64</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.65</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13627,12 +13633,9 @@
 
             <!-- Step 3: Format Normalization -->
             <section class="card" id="formatNormCard">
-              <div class="card-header" style="margin-bottom:10px;">
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <h2>③ 格式规范化</h2>
-                  <span id="formatHelpInfoBtn" class="date-info-icon" tabindex="0" aria-label="格式规范化规则说明">i</span>
-                </div>
-                <span class="sub-hint" style="margin:0;">统一规范专辑名、曲目列表与未关联艺人名，并自动检测全 / 半角标点</span>
+              <div class="card-header" style="margin-bottom:10px;justify-content:flex-start;gap:6px;">
+                <h2>③ 格式规范化</h2>
+                <span id="formatHelpInfoBtn" class="date-info-icon" tabindex="0" aria-label="格式规范化规则说明">i</span>
               </div>
               <div class="format-card-controls">
                 <span class="title-format-label">规范规则：</span>
@@ -14025,6 +14028,7 @@
       coverMode: "auto",
       origAlbumTitle: null,
       formatSourceAlbumTitle: null,
+      fmtDone: { album: false, tracks: false, unlinked: false, all: false },
       userActedDuringSearchSeq: 0,
       artistPickerTarget: null,
       artistSearchPage: 1,
@@ -14837,18 +14841,65 @@
       else refreshFormatNormCard();
     }
 
+    function resetFmtDone(scope = "all") {
+      if (!state.fmtDone) state.fmtDone = { album: false, tracks: false, unlinked: false, all: false };
+      if (scope === "all") {
+        state.fmtDone.album = false;
+        state.fmtDone.tracks = false;
+        state.fmtDone.unlinked = false;
+        state.fmtDone.all = false;
+      } else {
+        state.fmtDone[scope] = false;
+        state.fmtDone.all = false;
+      }
+    }
+
     function refreshFormatNormCard() {
+      const btnAlb = $("btnFormatAlbumTitle");
+      const btnTrk = $("btnApplyTitleFormat");
       const btnArt = $("btnFormatUnlinkedArtists");
+      const btnAll = $("btnFormatAllTitles");
       const btnRestoreArt = $("btnRestoreOrigUnlinkedArtists");
       const unlinkedRefs = collectUnlinkedArtistRefs();
+      const hasAlb = !!($("fTitle") && $("fTitle").value.trim());
+      const hasTrk = (state.tracks || []).length > 0;
+      const hasArt = unlinkedRefs.length > 0;
+      if (!hasAlb) state.fmtDone.album = false;
+      if (!hasTrk) state.fmtDone.tracks = false;
+      if (!hasArt) state.fmtDone.unlinked = false;
+
+      if (btnAlb) {
+        const done = !!state.fmtDone.album;
+        btnAlb.textContent = done ? "√ 已规范专辑名" : "规范专辑名";
+        btnAlb.classList.toggle("btn-fmt-done", done);
+      }
+      if (btnTrk) {
+        const done = !!state.fmtDone.tracks;
+        btnTrk.textContent = done ? "√ 已规范曲目列表" : "规范曲目列表";
+        btnTrk.classList.toggle("btn-fmt-done", done);
+      }
       if (btnArt) {
-        if (unlinkedRefs.length > 0) {
+        if (hasArt) {
           const uniqCount = new Set(unlinkedRefs.map((r) => String(r.obj.name || "").trim().toLowerCase())).size;
-          btnArt.textContent = `规范未关联艺人 (${uniqCount})`;
+          const done = !!state.fmtDone.unlinked;
+          btnArt.textContent = done ? `√ 已规范未关联艺人 (${uniqCount})` : `规范未关联艺人 (${uniqCount})`;
+          btnArt.classList.toggle("btn-fmt-done", done);
           btnArt.classList.remove("hidden");
         } else {
+          btnArt.classList.remove("btn-fmt-done");
           btnArt.classList.add("hidden");
         }
+      }
+      if (btnAll) {
+        const anyTarget = hasAlb || hasTrk || hasArt;
+        const allActiveDone =
+          anyTarget &&
+          (!hasAlb || state.fmtDone.album) &&
+          (!hasTrk || state.fmtDone.tracks) &&
+          (!hasArt || state.fmtDone.unlinked);
+        const done = anyTarget && (state.fmtDone.all || allActiveDone);
+        btnAll.textContent = done ? "√ 已全部规范" : "✨ 一键全部规范";
+        btnAll.classList.toggle("btn-fmt-done", done);
       }
       if (btnRestoreArt) {
         const hasModifiedUnlinked = unlinkedRefs.some(({ obj }) => typeof obj._orig_name === "string" && obj._orig_name !== obj.name);
@@ -15763,6 +15814,7 @@
       }
       state.tracks = nextTracks;
       state.appliedSwapRecords = [];
+      resetFmtDone("tracks");
       $("btnRestoreOrigTitles").classList.add("hidden");
       renderPreImportBar();
       renderTracks();
@@ -15809,10 +15861,12 @@
         $("fTitle").value = c.title || "";
         state.origAlbumTitle = c.title || "";
         state.formatSourceAlbumTitle = null;
+        resetFmtDone("album");
         $("btnRestoreOrigAlbumTitle").classList.add("hidden");
         autoResize($("fTitle"));
         refreshFormatNormCard();
       } else if (field === "artists") {
+        resetFmtDone("unlinked");
         if (c.is_various_artists) {
           applyVariousArtistsState(true);
         } else {
@@ -16088,6 +16142,7 @@
       $("fTitle").value = c.title || "";
       state.origAlbumTitle = c.title || "";
       state.formatSourceAlbumTitle = null;
+      resetFmtDone("all");
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       autoResize($("fTitle"));
       $("fType").value = normalizeNcmAlbumType(c.release_type);
@@ -16797,6 +16852,7 @@
               t.title = inp.value;
               t._orig_title = inp.value;
               delete t._format_source_title;
+              resetFmtDone("tracks");
               refreshFormatNormCard();
             });
           }
@@ -16806,6 +16862,7 @@
               t.title = inp.value.replace(/[\r\n]+/g, " ").trim();
               t._orig_title = t.title;
               delete t._format_source_title;
+              resetFmtDone("tracks");
               markBestMatchModified();
               renderTitleDiffSuggestBanner();
               refreshFormatNormCard();
@@ -18219,6 +18276,7 @@
       $("fTitle").value = "";
       state.origAlbumTitle = null;
       state.formatSourceAlbumTitle = null;
+      resetFmtDone("all");
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
       autoResize($("fTitle"));
@@ -18302,6 +18360,7 @@
       const base = state.formatSourceAlbumTitle !== null ? state.formatSourceAlbumTitle : state.origAlbumTitle;
       $("fTitle").value = formatTrackTitle(base, mode, buildUpperWordOpts(state.settings));
       autoResize($("fTitle"));
+      state.fmtDone.album = true;
       $("btnRestoreOrigAlbumTitle").classList.remove("hidden");
       refreshFormatNormCard();
       return true;
@@ -18315,6 +18374,7 @@
         const base = typeof t._format_source_title === "string" ? t._format_source_title : t._orig_title;
         t.title = formatTrackTitle(base, mode, upperOpts);
       });
+      state.fmtDone.tracks = true;
       $("btnRestoreOrigTitles").classList.remove("hidden");
       return true;
     }
@@ -18328,14 +18388,21 @@
         const base = typeof obj._format_source_name === "string" ? obj._format_source_name : obj._orig_name;
         obj.name = formatTrackTitle(base, mode, upperOpts);
       });
+      state.fmtDone.unlinked = true;
       $("btnRestoreOrigUnlinkedArtists").classList.remove("hidden");
       return true;
     }
+
+    $("trackTitleFormatSelect").addEventListener("change", () => {
+      resetFmtDone("all");
+      refreshFormatNormCard();
+    });
 
     $("fTitle").addEventListener("input", () => {
       if ($("fTitle").value.includes("\n")) $("fTitle").value = $("fTitle").value.replace(/[\r\n]+/g, " ");
       state.origAlbumTitle = $("fTitle").value;
       state.formatSourceAlbumTitle = null;
+      resetFmtDone("album");
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       autoResize($("fTitle"));
       markBestMatchModified();
@@ -18354,6 +18421,7 @@
         autoResize($("fTitle"));
       }
       state.formatSourceAlbumTitle = null;
+      resetFmtDone("album");
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       refreshFormatNormCard();
     });
@@ -18369,6 +18437,7 @@
         if (typeof obj._orig_name === "string") obj.name = obj._orig_name;
         delete obj._format_source_name;
       });
+      resetFmtDone("unlinked");
       $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
       renderAlbumArtists();
       renderTracks();
@@ -18379,6 +18448,7 @@
       const didTrk = formatTracksNow(mode);
       const didArt = formatUnlinkedArtistsNow(mode);
       if (!didAlb && !didTrk && !didArt) { alert("当前专辑名、曲目列表与未关联艺人均为空"); return; }
+      state.fmtDone.all = true;
       markBestMatchModified();
       if (didArt) renderAlbumArtists();
       if (didTrk || didArt) renderTracks();
@@ -18443,11 +18513,12 @@
 
     const FORMAT_HELP_TIP_HTML = [
       `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">✨ 格式规范化说明</div>`,
+      `<div style="margin-bottom:6px;color:#cbd5e1;">统一规范专辑名、曲目列表与未关联艺人名，并自动检测全/半角标点。</div>`,
       `<div style="margin-bottom:4px;"><strong>① Discogs 规范：</strong>所有英文单词首字母大写，同时按规则与词表保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>② RYM 规范：</strong>句首、句尾及实词首字母大写，常见冠词/短介词/连词（如 the、of、in、and）保持小写，同时保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>③ 全部小写 / ④ 全部大写：</strong>整段统一转为全小写或全大写。</div>`,
       `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>可在右上角「⚙️ 设置与记忆库」中维护词表（含内置默认词表），用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写（如 ABBA、EP、OST）。</div>`,
-      `<div style="margin-bottom:4px;"><strong>全 / 半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
+      `<div style="margin-bottom:4px;"><strong>全/半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
       `<div style="color:#cbd5e1;"><strong>提示：</strong>默认规则可在「⚙️ 设置与记忆库」中调整；选用在线参考资料默认保留平台原始大小写，按需手动点击按钮应用（已关联官方库的艺人不受影响）。</div>`,
     ].join("");
     const formatHelpBtnEl = $("formatHelpInfoBtn");
@@ -18840,6 +18911,7 @@
         if (typeof t._orig_title === "string") t.title = t._orig_title;
         delete t._format_source_title;
       });
+      resetFmtDone("tracks");
       $("btnRestoreOrigTitles").classList.add("hidden");
       renderTracks();
     });
@@ -18945,6 +19017,7 @@
       $("fTitle").value = "";
       state.origAlbumTitle = null;
       state.formatSourceAlbumTitle = null;
+      resetFmtDone("all");
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
       autoResize($("fTitle"));
