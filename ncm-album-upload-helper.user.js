@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.71
+// @version      2.0.72
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.71";
+  const SCRIPT_VERSION = "2.0.72";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.71" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.72" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -3962,7 +3962,7 @@
 
   // --- 4.4 MusicBrainz (Global Rate-Limiter + Retry-After + Jitter + url-rels) ---
   const MB_HEADERS = {
-    "User-Agent": "NCMAlbumUploadHelper/2.0.4 ( https://github.com/Lucien23s/ncm-album-upload-helper )",
+    "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION} ( https://github.com/Lucien23s/ncm-album-upload-helper )`,
     Accept: "application/json",
   };
   let mbNextAllowedAt = 0;
@@ -3984,7 +3984,7 @@
   }
 
   async function mbGet(url, retries = 2, opts = {}) {
-    const backoffs = [900, 1400, 2100, 3000];
+    const backoffs = [1000, 1400, 1800, 2200, 2600];
     const timeoutMs = (opts && opts.timeout) || 9000;
     let resp = null;
     for (let i = 0; i <= retries; i++) {
@@ -4162,8 +4162,8 @@
     const exactParts = [`release:"${cleanAlb}"`];
     if (cleanArt) exactParts.push(`artist:"${cleanArt}"`);
     const limit = 20;
-    const searchRetries = opts && opts.isRetry ? 3 : 2;
-    const detailRetries = opts && opts.isRetry ? 2 : 1;
+    const searchRetries = opts && opts.isRetry ? 4 : 3;
+    const detailRetries = opts && opts.isRetry ? 3 : 2;
     const results = [];
     try {
       let resp = await mbGet(
@@ -4174,7 +4174,7 @@
         const code = resp ? resp.status : "err";
         return [
           [],
-          `MusicBrainz 服务器繁忙 (HTTP ${code}，可点上方「MusicBrainz」标签单独重试)`,
+          `MusicBrainz 服务器繁忙 (HTTP ${code})`,
         ];
       }
       let rels = ((safeJsonParse(resp.text) || {}).releases || []).slice();
@@ -4255,7 +4255,7 @@
       if (topRels.length && !results.length) {
         return [
           [],
-          "MusicBrainz 已搜到版本但拉取详情受限 (HTTP 503)，可点上方「MusicBrainz」标签单独重试",
+          "MusicBrainz 已搜到版本但拉取详情受限 (HTTP 503)",
         ];
       }
       return [results, null];
@@ -5143,6 +5143,20 @@
     return `${width}×${height}`;
   }
 
+  function getErrorRetryButtonConfig(platformStatuses) {
+    const failed = (platformStatuses || [])
+      .filter((x) => x && x.state === "error" && x.platform)
+      .map((x) => x.platform);
+    const uniqueFailed = Array.from(new Set(failed));
+    if (uniqueFailed.length === 1) {
+      return { mode: "single", platforms: uniqueFailed, label: `🔄 单独重试 ${uniqueFailed[0]}` };
+    }
+    if (uniqueFailed.length > 1) {
+      return { mode: "failed_only", platforms: uniqueFailed, label: `🔄 仅重试失败平台 (${uniqueFailed.length})` };
+    }
+    return { mode: "all", platforms: [], label: "🔄 重新检索" };
+  }
+
   // --- 4.8 Layer 2: Cross-Platform Anchor Rescue, Distinctive Track Reverse-Search & Relevance Partitioning ---
   const GENERIC_TRACK_TITLE_RE =
     /^(?:intro|outro|interlude|skit|untitled|prelude|epilogue|reprise|overture|finale|bonus\s+track|hidden\s+track|intermission|silence|blank|credits|theme|track\s*\d+|untitled\s*\d+|part\s*[0-9ivx]+|pt\.?\s*[0-9ivx]+)$/i;
@@ -5596,7 +5610,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.71",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.72",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -13272,26 +13286,18 @@
     .cover-item.disallowed .cover-thumb-wrap { filter: grayscale(20%); }
     .cover-thumb-wrap { position: relative; aspect-ratio: 1/1; background: #e0e7ff; border-bottom: 1px solid #c7d2fe; display: flex; align-items: center; justify-content: center; overflow: hidden; }
     .cover-thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
-    .cover-hover-zone {
-      position: absolute; top: 0; right: 0; z-index: 2;
-      padding: 5px 5px 6px 6px;
-      display: flex; align-items: flex-start; justify-content: flex-end;
-      cursor: zoom-in;
-    }
     .cover-hover-pill {
+      position: absolute; top: 4px; right: 4px; z-index: 2;
       display: inline-flex; align-items: center; justify-content: center;
-      padding: 1px 6px; border-radius: 999px;
+      padding: 1px 5px; border-radius: 4px;
       background: rgba(15, 23, 42, 0.68); color: #f8fafc;
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      font-size: 10.5px; font-weight: 600; line-height: 1.4; white-space: nowrap;
-      user-select: none; opacity: 0;
-      transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      font-size: 10px; font-weight: 600; line-height: 1.35; white-space: nowrap;
+      cursor: zoom-in; user-select: none;
+      transition: background 0.14s ease, border-color 0.14s ease;
     }
-    .cover-item:hover .cover-hover-pill,
-    .cover-hover-zone:hover .cover-hover-pill,
-    .cover-hover-zone:focus .cover-hover-pill { opacity: 1; }
-    .cover-hover-zone:hover .cover-hover-pill,
-    .cover-hover-zone:focus .cover-hover-pill { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .cover-hover-pill:hover,
+    .cover-hover-pill:focus { background: #2563eb; border-color: #2563eb; color: #fff; outline: none; }
     .cover-info { padding: 6px 8px; font-size: 11px; }
     .cover-source { font-weight: 700; color: #0f172a; }
     .cover-edition {
@@ -13515,7 +13521,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.71</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.72</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15091,12 +15097,22 @@
         $("searchErrors").classList.add("hidden");
         return;
       }
+      const retryCfg = getErrorRetryButtonConfig(state.platformStatuses);
       $("searchErrors").innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
           <span>部分平台提示：${escapeHtml(errList.join(" | "))}</span>
-          <button type="button" id="btnRetrySearch" class="btn btn-secondary btn-xs">🔄 全部重新检索</button>
+          <button type="button" id="btnRetrySearch" class="btn btn-secondary btn-xs">${escapeHtml(retryCfg.label)}</button>
         </div>`;
-      $("btnRetrySearch").addEventListener("click", doSearch);
+      const btn = $("btnRetrySearch");
+      btn.addEventListener("click", () => {
+        if (retryCfg.platforms.length) {
+          btn.disabled = true;
+          btn.textContent = "⏳ 重试中...";
+          Promise.all(retryCfg.platforms.map((p) => retrySinglePlatformUI(p)));
+        } else {
+          doSearch();
+        }
+      });
       $("searchErrors").classList.remove("hidden");
     }
 
@@ -15496,6 +15512,11 @@
       st.state = "loading";
       st.message = "重试中...";
       renderPlatformStatuses();
+      const retryBtn = $("btnRetrySearch");
+      if (retryBtn && !state.platformStatuses.some((x) => x.state === "error")) {
+        retryBtn.disabled = true;
+        retryBtn.textContent = "⏳ 重试中...";
+      }
 
       const startedLocalRev = state.localAudioRev;
       try {
@@ -15535,6 +15556,7 @@
           state.candidates.push(...list);
 
           // If MusicBrainz returned a linked Spotify URL and Spotify isn't present yet, follow it automatically
+          const coverSources = list.slice();
           if (
             platform === "MusicBrainz" &&
             !state.candidates.some((c) => c.platform === "Spotify")
@@ -15544,6 +15566,7 @@
               const [spCand] = await fetchSpotifyByUrl(mbWithSp._linked_spotify_url, "", "", "MB关联");
               if (spCand) {
                 state.candidates.push(spCand);
+                coverSources.push(spCand);
                 const spSt = state.platformStatuses.find((x) => x.platform === "Spotify");
                 if (spSt) {
                   spSt.state = "ok";
@@ -15565,7 +15588,7 @@
 
           // Add any newly found covers
           let addedCov = false;
-          for (const c of list) {
+          for (const c of coverSources) {
             if (c.cover_url && !state.webCovers.some((wc) => wc.url === c.cover_url)) {
               const cov = buildCoverItemFromCandidate(c, `retry_${platform}`);
               if (cov) {
@@ -17280,7 +17303,7 @@
         const hoverLabel = [c.source, editionText].filter(Boolean).join(" · ") || "专辑封面";
         item.innerHTML = `
           <div class="cover-thumb-wrap">
-            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-zone" tabindex="0" aria-label="悬浮查看原图"><span class="cover-hover-pill">原图</span></span>` : `<span class="sub-hint">加载中</span>`}
+            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-pill" tabindex="0" aria-label="悬浮查看原图">原图</span>` : `<span class="sub-hint">加载中</span>`}
           </div>
           <div class="cover-info">
             <div class="cover-source">${escapeHtml(c.source)}</div>
@@ -17288,13 +17311,13 @@
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
           </div>`;
-        const hoverZone = item.querySelector(".cover-hover-zone");
-        if (hoverZone && thumbSrc) {
-          const openPreview = () => showCoverFloatPreview(hoverZone, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
-          hoverZone.addEventListener("mouseenter", openPreview);
-          hoverZone.addEventListener("mouseleave", hideCoverFloatPreview);
-          hoverZone.addEventListener("focus", openPreview);
-          hoverZone.addEventListener("blur", hideCoverFloatPreview);
+        const hoverPill = item.querySelector(".cover-hover-pill");
+        if (hoverPill && thumbSrc) {
+          const openPreview = () => showCoverFloatPreview(hoverPill, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
+          hoverPill.addEventListener("mouseenter", openPreview);
+          hoverPill.addEventListener("mouseleave", hideCoverFloatPreview);
+          hoverPill.addEventListener("focus", openPreview);
+          hoverPill.addEventListener("blur", hideCoverFloatPreview);
         }
         if (!disallowed) {
           item.addEventListener("click", () => {
@@ -17304,7 +17327,7 @@
         }
         grid.appendChild(item);
       });
-      if (coverFloatSource === "pool" && !grid.querySelector(".cover-hover-zone:hover")) {
+      if (coverFloatSource === "pool" && !grid.querySelector(".cover-hover-pill:hover")) {
         hideCoverFloatPreview();
       }
     }
