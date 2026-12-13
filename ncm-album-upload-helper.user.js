@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.70
+// @version      2.0.71
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.70";
+  const SCRIPT_VERSION = "2.0.71";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.70" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.71" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5596,7 +5596,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.70",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.71",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -13272,6 +13272,26 @@
     .cover-item.disallowed .cover-thumb-wrap { filter: grayscale(20%); }
     .cover-thumb-wrap { position: relative; aspect-ratio: 1/1; background: #e0e7ff; border-bottom: 1px solid #c7d2fe; display: flex; align-items: center; justify-content: center; overflow: hidden; }
     .cover-thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .cover-hover-zone {
+      position: absolute; top: 0; right: 0; z-index: 2;
+      padding: 5px 5px 6px 6px;
+      display: flex; align-items: flex-start; justify-content: flex-end;
+      cursor: zoom-in;
+    }
+    .cover-hover-pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 1px 6px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.68); color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+      font-size: 10.5px; font-weight: 600; line-height: 1.4; white-space: nowrap;
+      user-select: none; opacity: 0;
+      transition: opacity 0.14s ease, background 0.14s ease, border-color 0.14s ease;
+    }
+    .cover-item:hover .cover-hover-pill,
+    .cover-hover-zone:hover .cover-hover-pill,
+    .cover-hover-zone:focus .cover-hover-pill { opacity: 1; }
+    .cover-hover-zone:hover .cover-hover-pill,
+    .cover-hover-zone:focus .cover-hover-pill { background: #2563eb; border-color: #2563eb; color: #fff; }
     .cover-info { padding: 6px 8px; font-size: 11px; }
     .cover-source { font-weight: 700; color: #0f172a; }
     .cover-edition {
@@ -13495,7 +13515,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.70</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.71</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13801,7 +13821,7 @@
               <div class="cover-layout">
                 <div class="cover-pool-col">
                   <div class="sub-hint" style="margin-top:0;margin-bottom:6px;">封面基准尺寸为 600×600，低于基准尺寸超过一半不允许使用，略低于时自动拉伸到基准尺寸，高于时则保持原尺寸不变</div>
-                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面，鼠标停留封面上可查看原图</div>
+                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面，鼠标停留封面右上角可查看原图</div>
                   <div id="coverGrid" class="cover-grid is-empty"><div class="empty-cell">暂无封面候选</div></div>
                 </div>
                 <div class="cover-preview-col">
@@ -17260,7 +17280,7 @@
         const hoverLabel = [c.source, editionText].filter(Boolean).join(" · ") || "专辑封面";
         item.innerHTML = `
           <div class="cover-thumb-wrap">
-            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" />` : `<span class="sub-hint">加载中</span>`}
+            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-zone" tabindex="0" aria-label="悬浮查看原图"><span class="cover-hover-pill">原图</span></span>` : `<span class="sub-hint">加载中</span>`}
           </div>
           <div class="cover-info">
             <div class="cover-source">${escapeHtml(c.source)}</div>
@@ -17268,12 +17288,13 @@
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
           </div>`;
-        const thumbWrap = item.querySelector(".cover-thumb-wrap");
-        if (thumbWrap && thumbSrc) {
-          thumbWrap.addEventListener("mouseenter", () => {
-            showCoverFloatPreview(thumbWrap, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
-          });
-          thumbWrap.addEventListener("mouseleave", hideCoverFloatPreview);
+        const hoverZone = item.querySelector(".cover-hover-zone");
+        if (hoverZone && thumbSrc) {
+          const openPreview = () => showCoverFloatPreview(hoverZone, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
+          hoverZone.addEventListener("mouseenter", openPreview);
+          hoverZone.addEventListener("mouseleave", hideCoverFloatPreview);
+          hoverZone.addEventListener("focus", openPreview);
+          hoverZone.addEventListener("blur", hideCoverFloatPreview);
         }
         if (!disallowed) {
           item.addEventListener("click", () => {
@@ -17283,7 +17304,7 @@
         }
         grid.appendChild(item);
       });
-      if (coverFloatSource === "pool" && !grid.querySelector(".cover-thumb-wrap:hover")) {
+      if (coverFloatSource === "pool" && !grid.querySelector(".cover-hover-zone:hover")) {
         hideCoverFloatPreview();
       }
     }
