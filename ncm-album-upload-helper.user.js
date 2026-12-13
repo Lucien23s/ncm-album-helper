@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.69
+// @version      2.0.70
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.69";
+  const SCRIPT_VERSION = "2.0.70";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.69" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.70" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5137,6 +5137,12 @@
     };
   }
 
+  function formatCoverFloatDims(width, height, ratio) {
+    if (!width || !height) return "";
+    if (width !== height && ratio) return `${width}×${height} (${ratio}:1)`;
+    return `${width}×${height}`;
+  }
+
   // --- 4.8 Layer 2: Cross-Platform Anchor Rescue, Distinctive Track Reverse-Search & Relevance Partitioning ---
   const GENERIC_TRACK_TITLE_RE =
     /^(?:intro|outro|interlude|skit|untitled|prelude|epilogue|reprise|overture|finale|bonus\s+track|hidden\s+track|intermission|silence|blank|credits|theme|track\s*\d+|untitled\s*\d+|part\s*[0-9ivx]+|pt\.?\s*[0-9ivx]+)$/i;
@@ -5590,7 +5596,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.69",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.70",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -10342,19 +10348,27 @@
 
   async function fetchRemoteCoverBlob(cover) {
     if (cover.blob) return cover.blob;
-    const resp = await gmRequest(cover.url, { responseType: "arraybuffer", timeout: 20000 });
-    if (resp.status < 200 || resp.status >= 400 || !resp.buffer) {
-      throw new Error(`下载封面失败 (HTTP ${resp.status})`);
-    }
-    const blob = new Blob([resp.buffer], { type: "image/jpeg" });
-    cover.blob = blob;
-    const { img, url } = await loadImageFromBlob(blob);
-    cover.preview_url = url;
-    cover.width = img.naturalWidth;
-    cover.height = img.naturalHeight;
-    cover.ratio = Math.round((Math.max(cover.width, cover.height) / Math.max(1, Math.min(cover.width, cover.height))) * 1000) / 1000;
-    cover.warning = coverSizeWarning(cover.width, cover.height);
-    return blob;
+    if (cover._fetchPromise) return cover._fetchPromise;
+    cover._fetchPromise = (async () => {
+      try {
+        const resp = await gmRequest(cover.url, { responseType: "arraybuffer", timeout: 20000 });
+        if (resp.status < 200 || resp.status >= 400 || !resp.buffer) {
+          throw new Error(`下载封面失败 (HTTP ${resp.status})`);
+        }
+        const blob = new Blob([resp.buffer], { type: "image/jpeg" });
+        cover.blob = blob;
+        const { img, url } = await loadImageFromBlob(blob);
+        cover.preview_url = url;
+        cover.width = img.naturalWidth;
+        cover.height = img.naturalHeight;
+        cover.ratio = Math.round((Math.max(cover.width, cover.height) / Math.max(1, Math.min(cover.width, cover.height))) * 1000) / 1000;
+        cover.warning = coverSizeWarning(cover.width, cover.height);
+        return blob;
+      } finally {
+        cover._fetchPromise = null;
+      }
+    })();
+    return cover._fetchPromise;
   }
 
   function detectBorderPadMode(img) {
@@ -13258,7 +13272,6 @@
     .cover-item.disallowed .cover-thumb-wrap { filter: grayscale(20%); }
     .cover-thumb-wrap { position: relative; aspect-ratio: 1/1; background: #e0e7ff; border-bottom: 1px solid #c7d2fe; display: flex; align-items: center; justify-content: center; overflow: hidden; }
     .cover-thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
-    .zoom-btn { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,0.65); color: #fff; border: none; border-radius: 5px; padding: 2px 6px; font-size: 11px; cursor: pointer; }
     .cover-info { padding: 6px 8px; font-size: 11px; }
     .cover-source { font-weight: 700; color: #0f172a; }
     .cover-edition {
@@ -13308,7 +13321,6 @@
     /* Inner Modals + Fixed Outer Close Button */
     .modal { position: fixed; inset: 0; z-index: 2147483100; background: rgba(15, 23, 42, 0.65); display: flex; align-items: center; justify-content: center; padding: 28px 48px; }
     .modal-shell { position: relative; width: 100%; max-width: 720px; display: flex; flex-direction: column; }
-    .lightbox-shell { width: auto; max-width: 90vw; }
     .modal-content { background: #fff; border-radius: 12px; padding: 18px 20px; width: 100%; max-height: 86vh; overflow-y: auto; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35); color: #1f2430; }
     .modal-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
     .modal-header h3 { margin: 0; font-size: 16px; }
@@ -13335,9 +13347,6 @@
     @media (max-width: 960px) {
       .wb-close-outer { top: 8px; right: 8px; }
     }
-    .lightbox-content { background: #111827; color: #fff; text-align: center; }
-    .lightbox-content img { max-width: 84vw; max-height: 76vh; object-fit: contain; border-radius: 6px; }
-    .lightbox-caption { margin-top: 8px; font-size: 13px; color: #cbd5e1; }
 
     .artist-results { display: flex; flex-direction: column; gap: 8px; }
     .artist-result-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid #e5e8f0; border-radius: 8px; }
@@ -13486,7 +13495,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.69</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.70</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13792,7 +13801,7 @@
               <div class="cover-layout">
                 <div class="cover-pool-col">
                   <div class="sub-hint" style="margin-top:0;margin-bottom:6px;">封面基准尺寸为 600×600，低于基准尺寸超过一半不允许使用，略低于时自动拉伸到基准尺寸，高于时则保持原尺寸不变</div>
-                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面，可查看封面原图</div>
+                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面，鼠标停留封面上可查看原图</div>
                   <div id="coverGrid" class="cover-grid is-empty"><div class="empty-cell">暂无封面候选</div></div>
                 </div>
                 <div class="cover-preview-col">
@@ -13823,17 +13832,6 @@
               <pre id="uploadLogs" class="log-box">就绪。点击上方按钮后将收起工作台，直接在当前日常浏览器页面完成填表与歌曲上传，并停在“提交审核”前。</pre>
             </section>
           </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Lightbox Modal -->
-    <div id="lightboxModal" class="modal hidden">
-      <div class="modal-shell lightbox-shell">
-        <button type="button" class="modal-close-outer" id="closeLightbox">✕</button>
-        <div class="modal-content lightbox-content">
-          <img id="lightboxImg" src="" alt="原图预览" />
-          <div id="lightboxCaption" class="lightbox-caption"></div>
         </div>
       </div>
     </div>
@@ -14196,8 +14194,10 @@
     }
 
     let coverFloatHoverToken = 0;
+    let coverFloatSource = null;
     function hideCoverFloatPreview() {
       coverFloatHoverToken += 1;
+      coverFloatSource = null;
       const box = $("wbCoverFloatPreview");
       if (box) {
         box.classList.add("hidden");
@@ -14205,11 +14205,17 @@
       }
     }
 
-    function showCoverFloatPreview(_anchorEl, coverUrl, coverLabel) {
+    function showCoverFloatPreview(_anchorEl, coverUrl, coverLabel, opts = {}) {
       const box = $("wbCoverFloatPreview");
-      if (!box || !coverUrl) return;
+      const coverObj = (opts && opts.coverObj) || null;
+      const initialSrc = (coverObj && (coverObj.preview_url || coverObj.url)) || coverUrl || "";
+      if (!box || !initialSrc) return;
       const myHover = ++coverFloatHoverToken;
-      const cached = (state.webCovers || []).find((wc) => wc && wc.url === coverUrl) || null;
+      coverFloatSource = (opts && opts.source) || "candidate";
+      const cached =
+        coverObj ||
+        (coverUrl && (state.webCovers || []).find((wc) => wc && wc.url === coverUrl)) ||
+        null;
       const renderPopup = (src, dimsText) => {
         if (myHover !== coverFloatHoverToken) return;
         const cap = [coverLabel || "专辑封面", dimsText || ""].filter(Boolean).join(" · ");
@@ -14220,16 +14226,21 @@
           <div class="cover-float-cap">${escapeHtml(cap)}</div>`;
         box.classList.remove("hidden");
       };
-      const initDims = cached && cached.width && cached.height ? `${cached.width}×${cached.height}` : "加载尺寸中...";
-      renderPopup((cached && cached.preview_url) || coverUrl, initDims);
-      if (!cached || !cached.preview_url) {
-        const targetCov = cached || { url: coverUrl, blob: null, preview_url: null, width: null, height: null, ratio: null };
+      const hasKnownDims = Boolean(cached && cached.width && cached.height);
+      const canFetchRemote = Boolean((cached && cached.url) || (!coverObj && coverUrl && /^https?:\/\//i.test(coverUrl)));
+      const initDims = hasKnownDims
+        ? formatCoverFloatDims(cached.width, cached.height, cached.ratio)
+        : (canFetchRemote ? "加载尺寸中..." : "");
+      renderPopup((cached && cached.preview_url) || initialSrc, initDims);
+      if (canFetchRemote && (!cached || !cached.preview_url)) {
+        const remoteUrl = (cached && cached.url) || coverUrl;
+        const targetCov = cached || { url: remoteUrl, blob: null, preview_url: null, width: null, height: null, ratio: null };
         fetchRemoteCoverBlob(targetCov)
           .then(() => {
             if (myHover !== coverFloatHoverToken) return;
-            const dims = targetCov.width && targetCov.height ? `${targetCov.width}×${targetCov.height}` : "";
-            renderPopup(targetCov.preview_url || coverUrl, dims);
-            if (cached) renderCoverPool();
+            const dims = formatCoverFloatDims(targetCov.width, targetCov.height, targetCov.ratio);
+            renderPopup(targetCov.preview_url || remoteUrl, dims);
+            if (cached && state.webCovers.includes(cached)) renderCoverPool();
           })
           .catch(() => {});
       }
@@ -17226,6 +17237,7 @@
       const all = getAllCovers();
       if (srcHint) srcHint.classList.toggle("hidden", !all.length);
       if (!all.length) {
+        if (coverFloatSource === "pool") hideCoverFloatPreview();
         grid.classList.add("is-empty");
         grid.innerHTML = `<div class="empty-cell">暂无封面候选</div>`;
         return;
@@ -17245,11 +17257,10 @@
         const rawEdition = formatCleanEditionNote(c.source, c.edition_note);
         const rawLabel = String(c.label || "").trim();
         const editionText = rawEdition || (rawLabel && rawLabel !== c.source ? rawLabel : "");
-        const captionParts = [c.source, editionText, dims].filter(Boolean);
+        const hoverLabel = [c.source, editionText].filter(Boolean).join(" · ") || "专辑封面";
         item.innerHTML = `
           <div class="cover-thumb-wrap">
             ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" />` : `<span class="sub-hint">加载中</span>`}
-            <button type="button" class="zoom-btn">🔍 原图</button>
           </div>
           <div class="cover-info">
             <div class="cover-source">${escapeHtml(c.source)}</div>
@@ -17257,17 +17268,24 @@
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
           </div>`;
-        item.querySelector(".zoom-btn").addEventListener("click", (e) => {
-          e.stopPropagation();
-          $("lightboxImg").src = c.preview_url || c.url || "";
-          $("lightboxCaption").textContent = captionParts.join(" · ");
-          $("lightboxModal").classList.remove("hidden");
-        });
+        const thumbWrap = item.querySelector(".cover-thumb-wrap");
+        if (thumbWrap && thumbSrc) {
+          thumbWrap.addEventListener("mouseenter", () => {
+            showCoverFloatPreview(thumbWrap, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
+          });
+          thumbWrap.addEventListener("mouseleave", hideCoverFloatPreview);
+        }
         if (!disallowed) {
-          item.addEventListener("click", () => selectCover(c, "auto"));
+          item.addEventListener("click", () => {
+            hideCoverFloatPreview();
+            selectCover(c, "auto");
+          });
         }
         grid.appendChild(item);
       });
+      if (coverFloatSource === "pool" && !grid.querySelector(".cover-thumb-wrap:hover")) {
+        hideCoverFloatPreview();
+      }
     }
 
     async function selectCover(cover, mode = "auto") {
@@ -18341,7 +18359,10 @@
       $("miniProgress").classList.add("hidden");
     });
     $("btnCloseMini").addEventListener("click", () => $("miniProgress").classList.add("hidden"));
-    $("btnCloseWorkbench").addEventListener("click", () => $("wbOverlay").classList.add("hidden"));
+    $("btnCloseWorkbench").addEventListener("click", () => {
+      hideCoverFloatPreview();
+      $("wbOverlay").classList.add("hidden");
+    });
     $("btnResetAllWorkbench").addEventListener("click", () => {
       if (!confirm("确定清空整个工作台的所有检索结果、定稿信息、本地音频与封面吗？（不会影响已保存的设置与记忆库）")) {
         return;
@@ -19106,6 +19127,10 @@
       });
     }
 
+    $("coverGrid").addEventListener("mouseleave", () => {
+      if (coverFloatSource === "pool") hideCoverFloatPreview();
+    });
+
     $("coverModeBtns").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-mode]");
       if (btn && state.selectedCover) selectCover(state.selectedCover, btn.dataset.mode);
@@ -19352,8 +19377,7 @@
       if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
-    const modalIds = ["lightboxModal", "artistModal", "settingsModal", "trackGenreModal", "langPickerModal", "subtitlePresetModal", "unlinkedWarnModal", "oversizedBlockModal", "updateNoticeModal"];
-    $("closeLightbox").addEventListener("click", () => $("lightboxModal").classList.add("hidden"));
+    const modalIds = ["artistModal", "settingsModal", "trackGenreModal", "langPickerModal", "subtitlePresetModal", "unlinkedWarnModal", "oversizedBlockModal", "updateNoticeModal"];
     $("closeArtistModal").addEventListener("click", closeArtistModal);
     $("closeSettingsModal").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("closeTrackGenreModal").addEventListener("click", () => $("trackGenreModal").classList.add("hidden"));
@@ -19388,6 +19412,7 @@
           }
         });
         if (!closedModal && !$("wbOverlay").classList.contains("hidden")) {
+          hideCoverFloatPreview();
           $("wbOverlay").classList.add("hidden");
         }
       }
