@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.68
+// @version      2.0.69
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.68";
+  const SCRIPT_VERSION = "2.0.69";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.68" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.69" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -3356,6 +3356,17 @@
     return ["专辑", "Album"];
   }
 
+  function buildBandcampEditionNote(artistName, label, relDate) {
+    const cleanArtist = String(artistName || "").trim();
+    const cleanLabel = String(label || "").trim();
+    const cleanDate = String(relDate || "").trim();
+    const publisher =
+      cleanLabel && (!cleanArtist || normSearchText(cleanLabel) !== normSearchText(cleanArtist))
+        ? cleanLabel
+        : "";
+    return ["数字版", publisher, cleanDate].filter(Boolean).join(" · ");
+  }
+
   async function fetchBandcampMobileDetail(bandId, tralbumType, tralbumId, fallbackUrl) {
     const tType = tralbumType === "t" ? "t" : "a";
     const apiUrl = `https://bandcamp.com/api/mobile/24/tralbum_details?band_id=${encodeURIComponent(bandId)}&tralbum_type=${tType}&tralbum_id=${encodeURIComponent(tralbumId)}`;
@@ -3422,7 +3433,7 @@
         raw_type: rawType,
         is_various_artists: isVA,
         is_first_release: false,
-        edition_note: "Bandcamp 数字版",
+        edition_note: buildBandcampEditionNote(artistName, label, relDate),
         description,
         tracks,
         cover_url: coverUrl,
@@ -3540,7 +3551,7 @@
         raw_type: rawType,
         is_various_artists: isVA,
         is_first_release: false,
-        edition_note: "Bandcamp 数字版",
+        edition_note: buildBandcampEditionNote(artistName, label, relDate),
         description,
         tracks,
         cover_url: coverUrl,
@@ -3801,7 +3812,7 @@
       disc_headings: {},
       is_various_artists: isVA,
       is_first_release: false,
-      edition_note: `Apple Music (${cc})${relDate ? ` · ${relDate}` : ""}`,
+      edition_note: [cc, relDate].filter(Boolean).join(" · "),
       description: "",
       tracks,
       cover_url: coverUrl,
@@ -3942,7 +3953,7 @@
       let det = await fetchAppleMusicAlbumDetail(cid, cc);
       if (!det && cc !== "US") det = await fetchAppleMusicAlbumDetail(cid, "US");
       if (!det) return [null, `未获取到 Apple Music 专辑 ${cid} 详情`];
-      det.edition_note = `直链解析 · ${det.edition_note}`;
+      det.edition_note = ["直链解析", det.edition_note].filter(Boolean).join(" · ");
       return [det, null];
     } catch (e) {
       return [null, `解析 Apple Music 链接异常: ${e.message}`];
@@ -4331,7 +4342,7 @@
       disc_headings: {},
       is_various_artists: isVA,
       is_first_release: false,
-      edition_note: `Spotify · ${data.release_date || ""}`,
+      edition_note: ["数字版", String(data.release_date || "").trim()].filter(Boolean).join(" · "),
       description: "",
       tracks,
       cover_url: coverUrl,
@@ -4473,7 +4484,7 @@
             const d = safeJsonParse(dr.text);
             if (d) {
               const rel = parseSpotifyApiAlbum(d, aid);
-              rel.edition_note = `${notePrefix} · ${rel.edition_note}`;
+              rel.edition_note = [notePrefix, rel.release_date || "数字版"].filter(Boolean).join(" · ");
               return [rel, null];
             }
           }
@@ -4564,7 +4575,7 @@
           raw_type: tracks.length ? "Spotify Embed" : "Spotify Web",
           is_various_artists: isVA,
           is_first_release: false,
-          edition_note: `${notePrefix} · Spotify${relDate ? ` · ${relDate}` : ""}`,
+          edition_note: [notePrefix || "数字版", relDate].filter(Boolean).join(" · "),
           description: "",
           tracks,
           cover_url: ogCover || (embed && embed.coverUrl) || null,
@@ -4760,7 +4771,7 @@
       raw_type: rawType,
       is_various_artists: isVA,
       is_first_release: false,
-      edition_note: `YouTube Music${yearPart ? ` · ${yearPart}` : ""}`,
+      edition_note: ["数字版", yearPart].filter(Boolean).join(" · "),
       description,
       tracks,
       cover_url: coverUrl,
@@ -4857,7 +4868,7 @@
       if (!browseId) return [null, "未能从该 YouTube Music 歌单解析到专辑 ID"];
       const det = await fetchYouTubeMusicAlbumDetail(browseId);
       if (!det) return [null, "获取 YouTube Music 专辑详情失败"];
-      det.edition_note = `直链解析 · ${det.edition_note}`;
+      det.edition_note = ["直链解析", det.release_date || "数字版"].filter(Boolean).join(" · ");
       return [det, null];
     } catch (e) {
       return [null, `解析 YouTube Music 链接异常: ${e.message}`];
@@ -4969,7 +4980,7 @@
       disc_headings: {},
       is_various_artists: isVA,
       is_first_release: false,
-      edition_note: `${notePrefix ? `${notePrefix} · ` : ""}Deezer${relDate ? ` · ${relDate}` : ""}`,
+      edition_note: [notePrefix || "数字版", relDate].filter(Boolean).join(" · "),
       description: "",
       tracks,
       cover_url: coverUrl,
@@ -5064,9 +5075,53 @@
     }
   }
 
+  function formatCleanEditionNote(platform, rawNote) {
+    const plat = String(platform || "").trim();
+    const note = String(rawNote || "").trim();
+    if (!note) return "";
+    if (!plat) return note;
+    const escPlat = plat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exactRe = new RegExp(`^${escPlat}$`, "i");
+    const leadRe = new RegExp(`^${escPlat}\\s+(.+)$`, "i");
+    const parts = note
+      .split(/\s*·\s*/)
+      .map((seg) => {
+        let s = seg.trim();
+        if (!s || exactRe.test(s)) return "";
+        const mLead = s.match(leadRe);
+        if (mLead) {
+          s = mLead[1].trim();
+          const mParen = s.match(/^\(([^()]+)\)$/);
+          if (mParen) s = mParen[1].trim();
+        }
+        return s;
+      })
+      .filter(Boolean);
+    const out = [];
+    for (const p of parts) {
+      if (!out.length || out[out.length - 1].toLowerCase() !== p.toLowerCase()) out.push(p);
+    }
+    return out.join(" · ");
+  }
+
+  function buildPlatformExtSearchMap(query) {
+    const q = String(query || "").trim();
+    if (!q) return {};
+    const enc = encodeURIComponent(q);
+    return {
+      Discogs: { url: `https://www.discogs.com/search/?q=${enc}&type=release`, note: "检索发行版" },
+      Bandcamp: { url: `https://bandcamp.com/search?q=${enc}`, note: "检索全部分类" },
+      Spotify: { url: `https://open.spotify.com/search/${enc}`, note: "检索全部" },
+      "YouTube Music": { url: `https://music.youtube.com/search?q=${enc}`, note: "检索全部" },
+      "Apple Music": { url: `https://music.apple.com/us/search?term=${enc}`, note: "检索全部" },
+      Deezer: { url: `https://www.deezer.com/search/${enc}`, note: "检索全部" },
+      MusicBrainz: { url: `https://musicbrainz.org/search?query=${enc}&type=release`, note: "检索发行版" },
+    };
+  }
+
   function buildCoverItemFromCandidate(c, keySuffix) {
     if (!c || !c.cover_url) return null;
-    const editionNote = String(c.edition_note || c.release_date || c.title || "").trim();
+    const editionNote = formatCleanEditionNote(c.platform, c.edition_note) || String(c.release_date || c.title || "").trim();
     return {
       id: `web_${keySuffix}_${Date.now()}`,
       source: c.platform,
@@ -5535,7 +5590,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.68",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.69",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -13431,7 +13486,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.68</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.69</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15018,16 +15073,7 @@
       const { album, artist } = state.lastSearchQuery || {};
       const q = `${artist || ""} ${album || ""}`.trim();
       if (!q) return [];
-      const enc = encodeURIComponent(q);
-      const urlMap = {
-        Discogs: { url: `https://www.discogs.com/search/?q=${enc}&type=release`, note: "检索发行版" },
-        Bandcamp: { url: `https://bandcamp.com/search?q=${enc}`, note: "检索全部分类" },
-        Spotify: { url: `https://open.spotify.com/search/${enc}`, note: "检索全部" },
-        "YouTube Music": { url: `https://music.youtube.com/search?q=${enc}`, note: "检索专辑" },
-        "Apple Music": { url: `https://music.apple.com/us/search?term=${enc}`, note: "检索专辑" },
-        Deezer: { url: `https://www.deezer.com/search/${enc}/album`, note: "检索专辑" },
-        MusicBrainz: { url: `https://musicbrainz.org/search?query=${enc}&type=release`, note: "检索发行版" },
-      };
+      const urlMap = buildPlatformExtSearchMap(q);
       const hitPlatforms = new Set((state.candidates || []).map((c) => c.platform));
       const order = normalizeSourcePriority(state.settings.source_priority);
       const items = [];
@@ -15121,7 +15167,8 @@
         opt.type = "button";
         opt.className = "desc-quote-item";
         const platClass = it.platform === "YouTube Music" ? "desc-quote-plat ytm" : "desc-quote-plat";
-        const subMeta = [it.artist, it.edition_note].filter(Boolean).join(" · ");
+        const cleanNote = formatCleanEditionNote(it.platform, it.edition_note);
+        const subMeta = [it.artist, cleanNote].filter(Boolean).join(" · ");
         opt.innerHTML = `
           <div class="desc-quote-head">
             <span class="desc-quote-title"><span class="${platClass}">${escapeHtml(it.platform)}</span>${escapeHtml(it.title)}</span>
@@ -15279,10 +15326,11 @@
           ? `（曲目内容匹配 ${ev.contentMatchRate}%，含无损/格式扣分后 ${ev.matchRate}%；${countTag}${durTxt}）`
           : `（${countTag}${durTxt}）`;
 
+      const cleanBestNote = formatCleanEditionNote(c.platform, c.edition_note);
       box.innerHTML = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
           <div>
-            <strong>${isLow ? "⚠️ 智能寻版最高匹配偏低：" : "🏆 智能寻版最佳推荐："}</strong>${escapeHtml(c.platform)}${c.edition_note ? `（${escapeHtml(c.edition_note)}）` : ""}
+            <strong>${isLow ? "⚠️ 智能寻版最高匹配偏低：" : "🏆 智能寻版最佳推荐："}</strong>${escapeHtml(c.platform)}${cleanBestNote ? `（${escapeHtml(cleanBestNote)}）` : ""}
             &nbsp;-&nbsp; 匹配度 <strong>${ev.contentMatchRate}%</strong>${escapeHtml(contentNote)}
           </div>
           ${
@@ -15844,7 +15892,8 @@
 
       state.hasReferenceTracklist = nextTracks.length > 0;
       if (nextTracks.length > 0) {
-        const subDesc = c.edition_note ? ` · ${c.edition_note}` : c.release_date ? ` · ${c.release_date}` : "";
+        const cleanNote = formatCleanEditionNote(c.platform, c.edition_note);
+        const subDesc = cleanNote ? ` · ${cleanNote}` : c.release_date ? ` · ${c.release_date}` : "";
         state.referenceTracklistInfo = {
           label: `${c.platform}${subDesc}（${nextTracks.length} 首）`,
           candidate: c,
@@ -15969,12 +16018,13 @@
               const linkHtml = c.url
                 ? `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看</a>`
                 : `<span style="color:#94a3b8;">-</span>`;
-              const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
+              const cleanNote = formatCleanEditionNote(c.platform, c.edition_note);
+              const covLabel = `${c.platform}${cleanNote ? ` · ${cleanNote}` : ""}`;
               const covBadge = c.cover_url
                 ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮查看高清封面">查看封面</span>`
                 : "";
               return `<tr>
-                <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}</div><div style="font-size:11px;color:#64748b;">${escapeHtml(c.edition_note || "")}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
+                <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}</div><div style="font-size:11px;color:#64748b;">${escapeHtml(cleanNote)}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
                 <td>${escapeHtml(c.title || "-")}</td>
                 <td>${escapeHtml((c.artists || []).join(", ") || "-")}</td>
                 <td class="cand-nowrap">${escapeHtml(c.release_date || "-")}</td>
@@ -16090,12 +16140,13 @@
         const linkCellHtml = c.url
           ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看</a><button type="button" class="field-use-btn" data-use="url" title="另起一行添加此链接到资料来源（不覆盖已有内容）">添加至参考资料</button><span class="cand-link-spacer" aria-hidden="true"></span></div>`
           : `<span style="color:#94a3b8;">-</span>`;
-        const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
+        const cleanNote = formatCleanEditionNote(c.platform, c.edition_note);
+        const covLabel = `${c.platform}${cleanNote ? ` · ${cleanNote}` : ""}`;
         const covBadgeHtml = c.cover_url
           ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮查看高清封面">查看封面</span>`
           : "";
         tr.innerHTML = `
-          <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(c.edition_note || "")}</div>${matchRowHtml}</td>
+          <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(cleanNote)}</div>${matchRowHtml}</td>
           <td>${cellWithUse(escapeHtml(c.title || "-"), "title", !!c.title)}</td>
           <td>${cellWithUse(escapeHtml((c.artists || []).join(", ") || "-"), "artists", !!(c.artists && c.artists.length))}</td>
           <td class="cand-nowrap">${cellWithUse(escapeHtml(c.release_date || "-"), "release_date", !!c.release_date, "选", "仅选用此字段", true)}</td>
@@ -17191,10 +17242,10 @@
         const thumbSrc = c.preview_url || c.url || "";
         const warnCls = resEval.level === "blocked" ? "cover-warn-red" : "cover-warn-amber";
         const warnMsg = resEval.message || c.warning || "";
-        const rawEdition = String(c.edition_note || "").trim();
+        const rawEdition = formatCleanEditionNote(c.source, c.edition_note);
         const rawLabel = String(c.label || "").trim();
         const editionText = rawEdition || (rawLabel && rawLabel !== c.source ? rawLabel : "");
-        const captionEdition = editionText && !rawLabel.includes(editionText) ? editionText : rawLabel || c.source;
+        const captionParts = [c.source, editionText, dims].filter(Boolean);
         item.innerHTML = `
           <div class="cover-thumb-wrap">
             ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" />` : `<span class="sub-hint">加载中</span>`}
@@ -17209,7 +17260,7 @@
         item.querySelector(".zoom-btn").addEventListener("click", (e) => {
           e.stopPropagation();
           $("lightboxImg").src = c.preview_url || c.url || "";
-          $("lightboxCaption").textContent = `${c.source} · ${captionEdition} · ${dims}`;
+          $("lightboxCaption").textContent = captionParts.join(" · ");
           $("lightboxModal").classList.remove("hidden");
         });
         if (!disallowed) {
