@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.65
+// @version      2.0.66
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -424,34 +424,34 @@
     return clean;
   }
 
-  // NetEase wiki/add-album official genres (UI shows Chinese only; "电子" placed first)
+  // NetEase wiki/add-album official genres (UI shows Chinese only; customized priority order)
   const NCM_GENRES = [
     "电子",
-    "民谣",
     "流行",
-    "中国传统特色",
-    "新世纪",
-    "轻音乐",
     "摇滚",
+    "民谣",
+    "嘻哈说唱",
+    "R&B",
     "爵士",
+    "古典",
+    "金属",
+    "放克",
+    "蓝调",
+    "雷鬼",
+    "朋克",
+    "新世纪",
+    "中国传统特色",
+    "轻音乐",
     "原声带",
     "世界音乐",
     "另类/独立",
-    "嘻哈说唱",
-    "古典",
-    "R&B",
     "儿童",
-    "放克",
-    "蓝调",
-    "金属",
-    "雷鬼",
     "拉丁音乐",
     "乡村",
     "二次元",
     "国风",
     "慢摇DJ",
     "纯演奏音乐",
-    "朋克",
   ];
 
   const DEFAULT_SOURCE_PRIORITY = ["Discogs", "Bandcamp", "Spotify", "Apple Music", "YouTube Music", "Deezer", "MusicBrainz"];
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.65";
+  const SCRIPT_VERSION = "2.0.66";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.65" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.66" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5535,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.65",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.66",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -12962,23 +12962,30 @@
     .cand-cover-badge {
       display: inline-flex; align-items: center; justify-content: center;
       padding: 1px 6px; border-radius: 999px; border: 1px solid #bfdbfe; background: #eff6ff;
-      color: #1d4ed8; font-size: 10.5px; font-weight: 600; line-height: 1.35; cursor: pointer; user-select: none;
+      color: #1d4ed8; font-size: 10.5px; font-weight: 600; line-height: 1.35; cursor: zoom-in; user-select: none;
       white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
     .cand-cover-badge:hover, .cand-cover-badge:focus {
       background: #2563eb; border-color: #2563eb; color: #fff; outline: none;
     }
     .cover-float-preview {
-      position: fixed; z-index: 2147483647; width: 240px; padding: 8px;
+      position: fixed; z-index: 2147483647; max-width: min(560px, calc(100vw - 32px)); padding: 10px;
       border-radius: 10px; background: #0f172a; color: #f8fafc;
-      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.42); border: 1px solid rgba(148, 163, 184, 0.3);
+      box-shadow: 0 18px 46px rgba(15, 23, 42, 0.48); border: 1px solid rgba(148, 163, 184, 0.32);
       pointer-events: none;
     }
     .cover-float-img-box {
-      width: 224px; height: 224px; border-radius: 6px; background: #1e293b;
+      min-width: 240px; min-height: 240px;
+      max-width: min(540px, calc(100vw - 52px));
+      max-height: min(540px, calc(100vh - 96px));
+      border-radius: 6px; background: #1e293b;
       display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
-    .cover-float-img-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .cover-float-img-box img {
+      max-width: min(540px, calc(100vw - 52px));
+      max-height: min(540px, calc(100vh - 96px));
+      width: auto; height: auto; object-fit: contain; display: block;
+    }
     .cover-float-cap {
       margin-top: 6px; font-size: 11.5px; line-height: 1.4; color: #cbd5e1; word-break: break-word;
     }
@@ -13362,7 +13369,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.65</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.66</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -14114,16 +14121,22 @@
           </div>
           <div class="cover-float-cap">${escapeHtml(cap)}</div>`;
         box.classList.remove("hidden");
+        const imgEl = box.querySelector("img");
+        if (imgEl) {
+          imgEl.addEventListener("load", () => {
+            if (myHover === coverFloatHoverToken) positionCoverFloatPreview(anchorEl);
+          });
+        }
         positionCoverFloatPreview(anchorEl);
       };
-      const initDims = cached && cached.width && cached.height ? `${cached.width}×${cached.height}` : "点击放大原图";
+      const initDims = cached && cached.width && cached.height ? `${cached.width}×${cached.height}` : "加载尺寸中...";
       renderPopup((cached && cached.preview_url) || coverUrl, initDims);
       if (!cached || !cached.preview_url) {
         const targetCov = cached || { url: coverUrl, blob: null, preview_url: null, width: null, height: null, ratio: null };
         fetchRemoteCoverBlob(targetCov)
           .then(() => {
             if (myHover !== coverFloatHoverToken) return;
-            const dims = targetCov.width && targetCov.height ? `${targetCov.width}×${targetCov.height}` : "点击放大原图";
+            const dims = targetCov.width && targetCov.height ? `${targetCov.width}×${targetCov.height}` : "";
             renderPopup(targetCov.preview_url || coverUrl, dims);
             if (cached) renderCoverPool();
           })
@@ -14141,15 +14154,6 @@
         badge.addEventListener("mouseleave", hideCoverFloatPreview);
         badge.addEventListener("focus", () => showCoverFloatPreview(badge, url, label));
         badge.addEventListener("blur", hideCoverFloatPreview);
-        badge.addEventListener("click", (e) => {
-          e.stopPropagation();
-          hideCoverFloatPreview();
-          const cached = (state.webCovers || []).find((wc) => wc && wc.url === url) || null;
-          const dims = cached && cached.width && cached.height ? ` · ${cached.width}×${cached.height} (${cached.ratio}:1)` : "";
-          $("lightboxImg").src = (cached && cached.preview_url) || url;
-          $("lightboxCaption").textContent = `${label}${dims}`;
-          $("lightboxModal").classList.remove("hidden");
-        });
       });
     }
 
@@ -14474,7 +14478,7 @@
           const toggle = document.createElement("button");
           toggle.type = "button";
           toggle.className = `lang-sub-toggle${state.albumLangChineseOpen || hasCnSub ? " open" : ""}`;
-          toggle.textContent = state.albumLangChineseOpen ? "收起 ▾" : "二级 ▸";
+          toggle.textContent = state.albumLangChineseOpen ? "收起 ◂" : "二级 ▸";
           toggle.title = "展开或收起华语下的 23 个二级语种 / 方言";
           toggle.addEventListener("click", (e) => {
             e.stopPropagation();
@@ -15246,7 +15250,7 @@
           ${
             isCurrent
               ? `<span style="font-size:12px;font-weight:700;color:#15803d;white-space:nowrap;">✓ 当前状态：已采用</span>`
-              : `<span style="font-size:12px;font-weight:700;color:#b45309;white-space:nowrap;">⚠️ 当前状态：未采用或有更改</span>`
+              : `<span style="font-size:12px;font-weight:700;color:#b45309;white-space:nowrap;">⚠️ 当前状态：未采用（或有更改）</span>`
           }
         </div>
         ${subParts.length ? `<div class="bm-sub">${subParts.map((s) => `<div>${escapeHtml(s)}</div>`).join("")}</div>` : ""}`;
@@ -15929,7 +15933,7 @@
                 : `<span style="color:#94a3b8;">-</span>`;
               const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
               const covBadge = c.cover_url
-                ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">封面</span>`
+                ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮查看高清封面">查看封面</span>`
                 : "";
               return `<tr>
                 <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}</div><div style="font-size:11px;color:#64748b;">${escapeHtml(c.edition_note || "")}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
@@ -16050,7 +16054,7 @@
           : `<span style="color:#94a3b8;">-</span>`;
         const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
         const covBadgeHtml = c.cover_url
-          ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">封面</span>`
+          ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮查看高清封面">查看封面</span>`
           : "";
         tr.innerHTML = `
           <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(c.edition_note || "")}</div>${matchRowHtml}</td>
@@ -18147,13 +18151,16 @@
       $("updateModalTitle").textContent = `🎉 发现新版本 v${latestVer}`;
       $("updateModalBody").innerHTML = `
         <div>当前版本：<strong>v${escapeHtml(currentVer)}</strong> → 最新版本：<strong style="color:#e60026;">v${escapeHtml(latestVer)}</strong></div>
-        <div style="margin-top:8px;color:#475467;">点击「立即更新」将直接打开脚本更新页，由油猴（Tampermonkey）弹出更新确认框，确认更新后刷新本页即可生效。</div>`;
+        <div style="margin-top:8px;color:#475467;">点击「立即更新」将打开脚本更新页，由油猴（Tampermonkey）弹出更新确认框；<strong>确认更新后请刷新当前页面才能生效</strong>。</div>`;
       $("updateNoticeModal").classList.remove("hidden");
     };
 
     const openScriptUpdateInstall = () => {
       window.open(SCRIPT_UPDATE_URL, "_blank", "noopener");
       $("updateNoticeModal").classList.add("hidden");
+      if ($("wbUpdateBannerText")) {
+        $("wbUpdateBannerText").textContent = "已打开更新页，在油猴中确认更新后请刷新当前页面才能生效";
+      }
     };
 
     const applyUpdateCheckResult = (res, opts = {}) => {
@@ -18173,7 +18180,7 @@
         availableUpdateVersion = res.latestVersion;
         refreshVersionBadge();
         $("fabOpenWorkbench").textContent = "🎵 专辑上传助手 · 有新版";
-        $("wbUpdateBannerText").textContent = `🎉 发现新版本 v${res.latestVersion}（当前 v${currentVer}），点击右侧一键更新`;
+        $("wbUpdateBannerText").textContent = `🎉 发现新版本 v${res.latestVersion}（当前 v${currentVer}），点击右侧更新，更新后需刷新当前页面才能生效`;
         if (!updateBannerDismissedInSession || manual) {
           $("wbUpdateBanner").classList.remove("hidden");
         }
@@ -18517,7 +18524,7 @@
       `<div style="margin-bottom:4px;"><strong>① Discogs 规范：</strong>所有英文单词首字母大写，同时按规则与词表保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>② RYM 规范：</strong>句首、句尾及实词首字母大写，常见冠词/短介词/连词（如 the、of、in、and）保持小写，同时保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>③ 全部小写 / ④ 全部大写：</strong>整段统一转为全小写或全大写。</div>`,
-      `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>可在右上角「⚙️ 设置与记忆库」中维护词表（含内置默认词表），用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写（如 ABBA、EP、OST）。</div>`,
+      `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>可在右上角「⚙️ 设置与记忆库」中维护词表（含内置默认词表，如EP、OST），用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写。</div>`,
       `<div style="margin-bottom:4px;"><strong>全/半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
       `<div style="color:#cbd5e1;"><strong>提示：</strong>默认规则可在「⚙️ 设置与记忆库」中调整；选用在线参考资料默认保留平台原始大小写，按需手动点击按钮应用（已关联官方库的艺人不受影响）。</div>`,
     ].join("");
