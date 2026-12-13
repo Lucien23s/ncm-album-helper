@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.62
+// @version      2.0.63
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.62";
+  const SCRIPT_VERSION = "2.0.63";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2215,13 +2215,13 @@
     return m ? parseInt(m[1], 10) : null;
   }
 
-  async function discogsGet(url, headers, retries = 2, abortOn429 = false) {
+  async function discogsGet(url, headers, retries = 1, abortOn429 = false, timeoutMs = 9000) {
     let resp = null;
     for (let i = 0; i <= retries; i++) {
-      resp = await gmRequest(url, { headers, timeout: 15000 });
+      resp = await gmRequest(url, { headers, timeout: timeoutMs });
       if (resp.status === 429 && abortOn429) return resp;
       if (resp.status !== 429 && resp.status !== 502 && resp.status !== 503 && resp.status !== 504) return resp;
-      if (i < retries) await sleep(1500 * (i + 1));
+      if (i < retries) await sleep(1000 * (i + 1));
     }
     return resp;
   }
@@ -2294,7 +2294,7 @@
     if (isDiscogsReleaseBlocked(releaseId)) {
       return abortOn429 ? { detail: null, status: 0, rateRemaining: null } : null;
     }
-    const resp = await discogsGet(`https://api.discogs.com/releases/${releaseId}`, headers, abortOn429 ? 0 : 2, abortOn429);
+    const resp = await discogsGet(`https://api.discogs.com/releases/${releaseId}`, headers, abortOn429 ? 0 : 1, abortOn429);
     const rateRemaining = parseDiscogsRateRemaining(resp && resp.headers);
     if (!resp || resp.status !== 200) {
       return abortOn429 ? { detail: null, status: resp ? resp.status : 0, rateRemaining } : null;
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.62" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.63" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -2930,34 +2930,49 @@
             .filter((r) => r.score.totalScore < topTierFloor)
             .map((r) => r.item);
           const orderedRel = [...rankStandaloneDiscogsReleases(highRel), ...rankStandaloneDiscogsReleases(restRel)];
+          const targets = [];
           for (const r of orderedRel) {
-            if (results.length >= maxResults) break;
+            if (results.length + targets.length >= maxResults) break;
             if (!r.id || seenIds.has(r.id)) continue;
             seenIds.add(r.id);
-            const isFirst = results.length === 0;
-            const det = await fetchDiscogsReleaseDetail(r.id, headers, isFirst, isFirst ? "首版 (最早独立版)" : "独立版本");
+            const isFirst = results.length === 0 && targets.length === 0;
+            targets.push({ id: r.id, isFirst, note: isFirst ? "首版 (最早独立版)" : "独立版本" });
+          }
+          if (!targets.length) return;
+          const fetched = await Promise.all(
+            targets.map((t) => fetchDiscogsReleaseDetail(t.id, headers, t.isFirst, t.note).catch(() => null))
+          );
+          for (const det of fetched) {
             if (det) results.push(det);
           }
         };
 
         const fetchMastersBatch = async () => {
           for (const mid of masterIds.slice(0, 2)) {
+            if (results.length >= maxResults) break;
             const { ranked } = await fetchDiscogsMasterOrderedVersions(mid, headers, false);
             if (!ranked.length) continue;
+            const targets = [];
             for (let i = 0; i < ranked.length; i++) {
+              if (results.length + targets.length >= maxResults) break;
               const entry = ranked[i];
               const rid = entry.id;
               if (!rid || seenIds.has(rid)) continue;
               seenIds.add(rid);
-              const isFirst = results.length === 0;
+              const isFirst = results.length === 0 && targets.length === 0;
               const note = isFirst
                 ? entry.isMain
                   ? "首版 (Master主版)"
                   : "首版 (Master解析)"
                 : "其他版本";
-              const det = await fetchDiscogsReleaseDetail(rid, headers, isFirst, note);
+              targets.push({ id: rid, isFirst, note });
+            }
+            if (!targets.length) continue;
+            const fetched = await Promise.all(
+              targets.map((t) => fetchDiscogsReleaseDetail(t.id, headers, t.isFirst, t.note).catch(() => null))
+            );
+            for (const det of fetched) {
               if (det) results.push(det);
-              if (results.length >= maxResults) break;
             }
             if (results.length >= maxResults) break;
           }
@@ -2975,7 +2990,6 @@
 
       // === Multi-Version Deep Scan Mode (when local audio folder is pre-imported) ===
       const maxProbes = probeStats.maxProbes;
-      const paceMs = hasToken ? 200 : 350;
       const trackMode = localContext.trackNumberMode || "per_disc";
       const probed = [];
       let canonicalFirstObj = null;
@@ -2983,12 +2997,20 @@
       const probeQueue = [];
       const queueIds = new Set();
       const masterCap = masterIds.length > 1 || releases.length ? Math.max(4, Math.min(8, maxProbes - 2)) : maxProbes;
-      for (let mi = 0; mi < Math.min(2, masterIds.length); mi++) {
+      const targetMasters = masterIds.slice(0, rateRemaining !== null && rateRemaining <= 10 ? 1 : 2);
+      const masterResults = targetMasters.length
+        ? await Promise.all(
+            targetMasters.map((mid) => fetchDiscogsMasterOrderedVersions(mid, headers, true).catch(() => null))
+          )
+        : [];
+      for (let mi = 0; mi < targetMasters.length; mi++) {
         if (probeQueue.length >= maxProbes) break;
-        if (mi > 0 && rateRemaining !== null && rateRemaining <= 6) break;
-        const mid = masterIds[mi];
-        const mRes = await fetchDiscogsMasterOrderedVersions(mid, headers, true);
-        if (mRes.rateRemaining !== null) rateRemaining = mRes.rateRemaining;
+        const mRes = masterResults[mi];
+        if (!mRes) continue;
+        const mid = targetMasters[mi];
+        if (mRes.rateRemaining !== null) {
+          rateRemaining = rateRemaining === null ? mRes.rateRemaining : Math.min(rateRemaining, mRes.rateRemaining);
+        }
         probeStats.totalVersions += mRes.totalVersions;
         probeStats.indexedVersions += mRes.indexedVersions;
         const slotBudget = mi === 0 ? masterCap : Math.max(2, maxProbes - probeQueue.length);
@@ -3075,84 +3097,110 @@
       const bailedMasterGroups = new Set();
       const masterBestRate = new Map();
       const masterProbeCounts = new Map();
+      const BATCH_SIZE = 3;
+      let cursor = 0;
+      let batchIndex = 0;
 
-      for (let i = 0; i < probeQueue.length; i++) {
-        const entry = probeQueue[i];
-        if (!entry.id || seenIds.has(entry.id)) continue;
-        if (entry.sourceGroup && bailedMasterGroups.has(entry.sourceGroup)) continue;
-        if (i >= maxResults && typeof localContext.isStillActive === "function" && !localContext.isStillActive()) {
+      while (cursor < probeQueue.length) {
+        if (probeStats.probedCount >= maxResults && typeof localContext.isStillActive === "function" && !localContext.isStillActive()) {
           break;
         }
-        // Hard rate-limit guard: keep a safety margin of 4 requests before hitting 0
-        if (i > 0 && rateRemaining !== null && rateRemaining <= 4) {
+        if (batchIndex > 0 && rateRemaining !== null && rateRemaining <= 4) {
           probeStats.stoppedByRateLimit = true;
           break;
         }
-        if (i > 0) await sleep(paceMs);
-        seenIds.add(entry.id);
+        if (batchIndex > 0 && rateRemaining !== null && rateRemaining < 15) {
+          await sleep(300);
+        }
 
-        const isFirst = !!entry.isCanonicalFirst && !canonicalFirstObj;
-        const note = isFirst
-          ? entry.isMain
-            ? "首版 (Master主版)"
+        const safeBatchCap =
+          rateRemaining !== null ? Math.max(1, Math.min(BATCH_SIZE, rateRemaining - 4)) : BATCH_SIZE;
+        const batch = [];
+        while (cursor < probeQueue.length && batch.length < safeBatchCap) {
+          const entry = probeQueue[cursor++];
+          if (!entry || !entry.id || seenIds.has(entry.id)) continue;
+          if (entry.sourceGroup && bailedMasterGroups.has(entry.sourceGroup)) continue;
+          seenIds.add(entry.id);
+          const isFirst = !!entry.isCanonicalFirst && !canonicalFirstObj && !batch.some((b) => b.isFirst);
+          const note = isFirst
+            ? entry.isMain
+              ? "首版 (Master主版)"
+              : entry.isStandalone
+              ? "首版 (最早独立版)"
+              : "首版 (Master解析)"
             : entry.isStandalone
-            ? "首版 (最早独立版)"
-            : "首版 (Master解析)"
-          : entry.isStandalone
-          ? "独立版本"
-          : "其他版本";
-
-        const fetched = await fetchDiscogsReleaseDetail(entry.id, headers, isFirst, note, true);
-        if (fetched && fetched.rateRemaining !== null) rateRemaining = fetched.rateRemaining;
-        if (fetched && fetched.status === 429) {
-          probeStats.stoppedByRateLimit = true;
-          break;
+            ? "独立版本"
+            : "其他版本";
+          batch.push({ entry, idx: cursor - 1, isFirst, note });
         }
-        if (!fetched || !fetched.detail) continue;
+        if (!batch.length) break;
+        batchIndex += 1;
 
-        const det = fetched.detail;
-        probeStats.probedCount += 1;
-        det._discogs_canonical_rank = isFirst ? 0 : (entry.canonicalIdx != null ? entry.canonicalIdx : 100 + i);
-        det._discogs_source_group = entry.sourceGroup || "";
-        det._local_eval = evaluateCandidateAgainstLocal(det, localContext.files, trackMode);
-        if (isFirst) canonicalFirstObj = det;
-        probed.push(det);
+        const fetchedList = await Promise.all(
+          batch.map((b) =>
+            fetchDiscogsReleaseDetail(b.entry.id, headers, b.isFirst, b.note, true).catch(() => null)
+          )
+        );
 
-        // If a Master's probed edition has very low local match (<30%) and other Masters/standalone releases remain, bail out of this Master early!
-        if (entry.sourceGroup && entry.sourceGroup.startsWith("master:")) {
-          const curRate = det._local_eval && det._local_eval.valid ? det._local_eval.contentMatchRate : 0;
-          masterBestRate.set(entry.sourceGroup, Math.max(masterBestRate.get(entry.sourceGroup) || 0, curRate));
-          const cnt = (masterProbeCounts.get(entry.sourceGroup) || 0) + 1;
-          masterProbeCounts.set(entry.sourceGroup, cnt);
-          const hasOtherGroupsAhead = probeQueue
-            .slice(i + 1)
-            .some((q) => q && q.sourceGroup && q.sourceGroup !== entry.sourceGroup && !bailedMasterGroups.has(q.sourceGroup));
-          if (hasOtherGroupsAhead && cnt >= 1 && (masterBestRate.get(entry.sourceGroup) || 0) < 30) {
-            bailedMasterGroups.add(entry.sourceGroup);
+        let hitRateLimit = false;
+        let hitEarlyStop = false;
+        for (let bi = 0; bi < batch.length; bi++) {
+          const { entry, idx, isFirst } = batch[bi];
+          const fetched = fetchedList[bi];
+          if (fetched && fetched.rateRemaining !== null) {
+            rateRemaining = rateRemaining === null ? fetched.rateRemaining : Math.min(rateRemaining, fetched.rateRemaining);
+          }
+          if (fetched && fetched.status === 429) {
+            probeStats.stoppedByRateLimit = true;
+            hitRateLimit = true;
+            continue;
+          }
+          if (!fetched || !fetched.detail) continue;
+
+          const det = fetched.detail;
+          probeStats.probedCount += 1;
+          det._discogs_canonical_rank = isFirst ? 0 : (entry.canonicalIdx != null ? entry.canonicalIdx : 100 + idx);
+          det._discogs_source_group = entry.sourceGroup || "";
+          det._local_eval = evaluateCandidateAgainstLocal(det, localContext.files, trackMode);
+          if (isFirst) canonicalFirstObj = det;
+          probed.push(det);
+
+          if (entry.sourceGroup && entry.sourceGroup.startsWith("master:")) {
+            const curRate = det._local_eval && det._local_eval.valid ? det._local_eval.contentMatchRate : 0;
+            masterBestRate.set(entry.sourceGroup, Math.max(masterBestRate.get(entry.sourceGroup) || 0, curRate));
+            const cnt = (masterProbeCounts.get(entry.sourceGroup) || 0) + 1;
+            masterProbeCounts.set(entry.sourceGroup, cnt);
+            const hasOtherGroupsAhead = probeQueue
+              .slice(cursor)
+              .some((q) => q && q.sourceGroup && q.sourceGroup !== entry.sourceGroup && !bailedMasterGroups.has(q.sourceGroup));
+            if (hasOtherGroupsAhead && cnt >= 1 && (masterBestRate.get(entry.sourceGroup) || 0) < 30) {
+              bailedMasterGroups.add(entry.sourceGroup);
+            }
+          }
+
+          const ev = det._local_eval;
+          if (
+            ev &&
+            ev.valid &&
+            ev.exactTrackCount &&
+            ev.matchRate >= 98 &&
+            ev.missingCount === 0 &&
+            ev.unmatchedCount === 0 &&
+            (ev.avgDurationDiffSec === null || ev.avgDurationDiffSec <= 3)
+          ) {
+            probeStats.earlyStopped = true;
+            hitEarlyStop = true;
           }
         }
 
         if (typeof localContext.onProgress === "function") {
           const bestSoFar = probed.reduce((m, x) => Math.max(m, (x._local_eval && x._local_eval.matchRate) || 0), 0);
           localContext.onProgress(
-            `Discogs 多版本比对中（已比对 ${probeStats.probedCount}/${probeQueue.length} 版，共索引 ${probeStats.indexedVersions} 版，当前最高匹配 ${bestSoFar}%）...`
+            `Discogs 多版本并发比对中（已比对 ${probeStats.probedCount}/${probeQueue.length} 版，共索引 ${probeStats.indexedVersions} 版，当前最高匹配 ${bestSoFar}%）...`
           );
         }
 
-        // Early-stop as soon as we have a near-perfect exact-count edition (and canonical first if it belongs to same album)
-        const ev = det._local_eval;
-        if (
-          ev &&
-          ev.valid &&
-          ev.exactTrackCount &&
-          ev.matchRate >= 98 &&
-          ev.missingCount === 0 &&
-          ev.unmatchedCount === 0 &&
-          (ev.avgDurationDiffSec === null || ev.avgDurationDiffSec <= 3)
-        ) {
-          probeStats.earlyStopped = true;
-          break;
-        }
+        if (hitRateLimit || hitEarlyStop) break;
       }
 
       const byMatch = probed.slice().sort((a, b) => {
@@ -3313,7 +3361,7 @@
     const apiUrl = `https://bandcamp.com/api/mobile/24/tralbum_details?band_id=${encodeURIComponent(bandId)}&tralbum_type=${tType}&tralbum_id=${encodeURIComponent(tralbumId)}`;
     const resp = await gmRequest(apiUrl, {
       headers: { Accept: "application/json, text/plain, */*" },
-      timeout: 14000,
+      timeout: 8500,
     });
     if (resp.status !== 200) return [null, `HTTP ${resp.status}`];
     const data = safeJsonParse(resp.text);
@@ -3517,10 +3565,10 @@
     const shortAlb = String(album || "").split(/\s+[-–—]\s+|\s*\(/)[0].trim();
     if (shortAlb && shortAlb.length >= 3 && shortAlb !== album.trim()) {
       addQ(hasArtist ? `${artist} ${shortAlb}` : shortAlb, hasArtist);
+    } else if (hasArtist && album && !isShortOrAmbiguousAlbumQuery(album)) {
+      // At most 1 fallback query omitting artist (strict artist filter still applies) so misses finish quickly
+      addQ(album, true);
     }
-    // Fallback queries omitting artist strictly require artist match on returned items so we never pull unrelated albums!
-    if (hasArtist && album && !isShortOrAmbiguousAlbumQuery(album)) addQ(album, true);
-    if (hasArtist && shortAlb && shortAlb.length >= 3 && !isShortOrAmbiguousAlbumQuery(shortAlb)) addQ(shortAlb, true);
 
     const results = [];
     const diags = [];
@@ -3558,7 +3606,7 @@
                   Accept: "application/json, text/plain, */*",
                 },
                 data: body,
-                timeout: 12000,
+                timeout: 8000,
               }
             );
             const data = safeJsonParse(resp.text);
@@ -3618,24 +3666,29 @@
         .slice()
         .sort((a, b) => (b.score.totalScore - a.score.totalScore));
 
-      for (const item of targets.slice(0, maxResults)) {
-        let parsed = null;
-        let err = null;
-        if (item.band_id && item.id) {
-          try {
-            [parsed, err] = await fetchBandcampMobileDetail(item.band_id, item.type, item.id, item.href);
-          } catch (e) {
-            err = e.message;
+      const detailResults = await Promise.all(
+        targets.slice(0, maxResults).map(async (item) => {
+          let parsed = null;
+          let err = null;
+          if (item.band_id && item.id) {
+            try {
+              [parsed, err] = await fetchBandcampMobileDetail(item.band_id, item.type, item.id, item.href);
+            } catch (e) {
+              err = e.message;
+            }
           }
-        }
-        // Only fall back to HTML scraping when the URL is directly on *.bandcamp.com (never hit custom domains!)
-        if (!parsed && item.href && /^https?:\/\/(?:[^/]+\.)?bandcamp\.com\//i.test(item.href)) {
-          try {
-            [parsed, err] = await parseBandcampAlbumPage(item.href);
-          } catch (e) {
-            err = e.message;
+          // Only fall back to HTML scraping when the URL is directly on *.bandcamp.com (never hit custom domains!)
+          if (!parsed && item.href && /^https?:\/\/(?:[^/]+\.)?bandcamp\.com\//i.test(item.href)) {
+            try {
+              [parsed, err] = await parseBandcampAlbumPage(item.href);
+            } catch (e) {
+              err = e.message;
+            }
           }
-        }
+          return { parsed, err };
+        })
+      );
+      for (const { parsed, err } of detailResults) {
         if (parsed) {
           // Final sanity check against fetched artist/title
           const finalSc = scoreSearchCandidate(
@@ -3759,7 +3812,7 @@
     const cc = String(countryCode || "US").toUpperCase();
     const resp = await gmRequest(
       `https://itunes.apple.com/lookup?id=${encodeURIComponent(collectionId)}&entity=song&country=${encodeURIComponent(cc)}`,
-      { anonymous: true, timeout: 12000 }
+      { anonymous: true, timeout: 7500 }
     );
     if (resp.status !== 200) return null;
     const data = safeJsonParse(resp.text);
@@ -3784,7 +3837,7 @@
       try {
         const resp = await gmRequest(
           `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=album&limit=25&country=${encodeURIComponent(cc)}`,
-          { anonymous: true, timeout: 12000 }
+          { anonymous: true, timeout: 7500 }
         );
         if (resp.status !== 200) return { cc, items: [], status: resp.status };
         const raw = ((safeJsonParse(resp.text) || {}).results) || [];
@@ -3843,17 +3896,15 @@
 
       // Wave 1: Primary storefronts concurrently (US + JP + CN) with full query
       await runWave(primaryRegions, fullTerm);
-      // Wave 2: If no strong hit, try remaining EU/Asian storefronts concurrently
+      // Wave 2: If no strong hit, combine fallback storefronts + ASCII-folded query (if diacritics exist) in ONE parallel wave!
       if (!hasStrongHit()) {
-        await runWave(fallbackRegions, fullTerm);
-      }
-      // Wave 2b: If diacritics were present and still no strong hit, retry primary storefronts with ASCII-folded term
-      if (!hasStrongHit() && asciiFoldedFull && asciiFoldedFull !== fullTerm) {
-        await runWave(primaryRegions, asciiFoldedFull);
-      }
-      // Wave 3: If still no strong hit and album is not too short/generic, retry primary storefronts with album-only term (still strict artist filter!)
-      if (!hasStrongHit() && hasArtist && !isShortOrAmbiguousAlbumQuery(album)) {
-        await runWave(primaryRegions, album.trim());
+        const wave2Jobs = [runWave(fallbackRegions, fullTerm)];
+        if (asciiFoldedFull && asciiFoldedFull !== fullTerm) {
+          wave2Jobs.push(runWave(primaryRegions.slice(0, 2), asciiFoldedFull));
+        } else if (hasArtist && !isShortOrAmbiguousAlbumQuery(album)) {
+          wave2Jobs.push(runWave(primaryRegions.slice(0, 2), album.trim()));
+        }
+        await Promise.all(wave2Jobs);
       }
 
       if (!byColId.size && lastStatus !== 200) {
@@ -3867,8 +3918,10 @@
         return String(a.col.releaseDate || "9999").localeCompare(String(b.col.releaseDate || "9999"));
       });
 
-      for (const { col, cc } of ranked.slice(0, maxResults)) {
-        const det = await fetchAppleMusicAlbumDetail(col.collectionId, cc);
+      const fetchedAm = await Promise.all(
+        ranked.slice(0, maxResults).map(({ col, cc }) => fetchAppleMusicAlbumDetail(col.collectionId, cc).catch(() => null))
+      );
+      for (const det of fetchedAm) {
         if (det) results.push(det);
       }
       return [results, null];
@@ -3919,31 +3972,45 @@
     return String(str || "").replace(/[\\"]/g, " ").replace(/\s+/g, " ").trim();
   }
 
-  async function mbGet(url, retries = 5) {
-    const backoffs = [1300, 1900, 2600, 3500, 4600];
+  async function mbGet(url, retries = 2, opts = {}) {
+    const backoffs = [900, 1400, 2100, 3000];
+    const timeoutMs = (opts && opts.timeout) || 9000;
     let resp = null;
     for (let i = 0; i <= retries; i++) {
-      await mbWaitTurn(1150);
+      await mbWaitTurn(1100);
       try {
-        resp = await gmRequest(url, { headers: MB_HEADERS, anonymous: true, timeout: 15000 });
+        resp = await gmRequest(url, { headers: MB_HEADERS, anonymous: true, timeout: timeoutMs });
         if (resp.status !== 503 && resp.status !== 429 && resp.status !== 502 && resp.status !== 504) {
           return resp;
         }
         if (i < retries) {
           const raMs = parseRetryAfterMs(resp.headers);
-          const jitter = 200 + Math.floor(Math.random() * 450);
-          const waitMs = Math.max(raMs, backoffs[i] || 3500) + jitter;
+          const jitter = 150 + Math.floor(Math.random() * 300);
+          const waitMs = Math.min(4000, Math.max(raMs, backoffs[i] || 2200) + jitter);
           mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
           await sleep(waitMs);
         }
       } catch (e) {
         if (i >= retries) throw e;
-        const waitMs = (backoffs[i] || 2000) + 250;
+        const waitMs = (backoffs[i] || 1400) + 150;
         mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
         await sleep(waitMs);
       }
     }
     return resp;
+  }
+
+  async function probeMbCoverUrl(mbid, timeoutMs = 2500) {
+    try {
+      const cResp = await gmRequest(`https://coverartarchive.org/release/${mbid}/front`, {
+        method: "HEAD",
+        headers: MB_HEADERS,
+        anonymous: true,
+        timeout: timeoutMs,
+      });
+      if (cResp.status >= 200 && cResp.status < 400) return cResp.finalUrl;
+    } catch (_) {}
+    return null;
   }
 
   function mapMbType(primary, secondary, isVA) {
@@ -3993,10 +4060,11 @@
     return out;
   }
 
-  async function fetchMbReleaseDetail(mbid) {
+  async function fetchMbReleaseDetail(mbid, opts = {}) {
+    const retries = typeof opts.retries === "number" ? opts.retries : 2;
     const resp = await mbGet(
       `https://musicbrainz.org/ws/2/release/${mbid}?inc=recordings+artist-credits+labels+release-groups+url-rels&fmt=json`,
-      4
+      retries
     );
     if (!resp || resp.status !== 200) return null;
     const detail = safeJsonParse(resp.text);
@@ -4045,15 +4113,9 @@
     const linkedSpotifyUrl = linkedUrls.spotify || null;
 
     let coverUrl = null;
-    try {
-      const cResp = await gmRequest(`https://coverartarchive.org/release/${mbid}/front`, {
-        method: "HEAD",
-        headers: MB_HEADERS,
-        anonymous: true,
-        timeout: 5000,
-      });
-      if (cResp.status >= 200 && cResp.status < 400) coverUrl = cResp.finalUrl;
-    } catch (_) {}
+    if (!opts.skipCoverProbe) {
+      coverUrl = await probeMbCoverUrl(mbid, opts.coverTimeoutMs || 3000);
+    }
 
     const relDate = String(detail.date || "").trim();
     const note = [detail.country || "", relDate].filter(Boolean).join(" · ");
@@ -4082,18 +4144,20 @@
     };
   }
 
-  async function searchMusicBrainz(album, artist, maxResults = 2, localProfile = null) {
+  async function searchMusicBrainz(album, artist, maxResults = 2, localProfile = null, opts = {}) {
     const cleanAlb = escapeLucene(album);
     const cleanArt = escapeLucene(artist);
     const hasArtist = !!(artist && artist.trim());
     const exactParts = [`release:"${cleanAlb}"`];
     if (cleanArt) exactParts.push(`artist:"${cleanArt}"`);
     const limit = 20;
+    const searchRetries = opts && opts.isRetry ? 3 : 2;
+    const detailRetries = opts && opts.isRetry ? 2 : 1;
     const results = [];
     try {
       let resp = await mbGet(
         `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(exactParts.join(" AND "))}&fmt=json&limit=${limit}`,
-        5
+        searchRetries
       );
       if (!resp || resp.status !== 200) {
         const code = resp ? resp.status : "err";
@@ -4148,7 +4212,7 @@
         if (cleanArt) looseParts.push(`artist:(${cleanArt})`);
         const resp2 = await mbGet(
           `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(looseParts.join(" AND "))}&fmt=json&limit=${limit}`,
-          3
+          1
         );
         if (resp2 && resp2.status === 200) {
           const rels2 = ((safeJsonParse(resp2.text) || {}).releases || []).slice();
@@ -4163,10 +4227,20 @@
         return String(a.rel.date || "9999-99-99").localeCompare(String(b.rel.date || "9999-99-99"));
       });
       const topRels = scoredRels.slice(0, maxResults).map((x) => x.rel);
+      const coverProbes = [];
       for (const rel of topRels) {
-        const det = await fetchMbReleaseDetail(rel.id);
-        if (det) results.push(det);
+        const det = await fetchMbReleaseDetail(rel.id, { skipCoverProbe: true, retries: detailRetries });
+        if (det) {
+          results.push(det);
+          // Overlap Cover Art Archive HEAD probe with the next MB release fetch (zero serial blocking!)
+          coverProbes.push(
+            probeMbCoverUrl(rel.id, 2500).then((cu) => {
+              if (cu) det.cover_url = cu;
+            })
+          );
+        }
       }
+      if (coverProbes.length) await Promise.all(coverProbes);
       if (topRels.length && !results.length) {
         return [
           [],
@@ -4320,7 +4394,7 @@
       const headers = { Authorization: `Bearer ${token}` };
 
       const querySpotify = async (rawQ) => {
-        const resp = await gmRequest(`https://api.spotify.com/v1/search?q=${encodeURIComponent(rawQ)}&type=album&limit=20`, { headers });
+        const resp = await gmRequest(`https://api.spotify.com/v1/search?q=${encodeURIComponent(rawQ)}&type=album&limit=20`, { headers, timeout: 8000 });
         if (resp.status !== 200) return { items: [], status: resp.status };
         const raw = ((((safeJsonParse(resp.text) || {}).albums || {}).items) || []).slice();
         const scored = [];
@@ -4362,11 +4436,20 @@
         return String(a.item.release_date || "9999").localeCompare(String(b.item.release_date || "9999"));
       });
 
-      for (const { item: it } of scoredItems.slice(0, maxResults)) {
-        const dr = await gmRequest(`https://api.spotify.com/v1/albums/${it.id}`, { headers });
-        if (dr.status !== 200) continue;
-        const d = safeJsonParse(dr.text);
-        if (d) results.push(parseSpotifyApiAlbum(d, it.id));
+      const fetchedSp = await Promise.all(
+        scoredItems.slice(0, maxResults).map(async ({ item: it }) => {
+          try {
+            const dr = await gmRequest(`https://api.spotify.com/v1/albums/${it.id}`, { headers, timeout: 8000 });
+            if (dr.status !== 200) return null;
+            const d = safeJsonParse(dr.text);
+            return d ? parseSpotifyApiAlbum(d, it.id) : null;
+          } catch (_) {
+            return null;
+          }
+        })
+      );
+      for (const det of fetchedSp) {
+        if (det) results.push(det);
       }
       return [results, null];
     } catch (e) {
@@ -4514,7 +4597,7 @@
     return s;
   }
 
-  async function ytmPost(endpoint, payload, timeoutMs = 14000) {
+  async function ytmPost(endpoint, payload, timeoutMs = 8500) {
     return gmRequest(`https://music.youtube.com/youtubei/v1/${endpoint}?prettyPrint=false`, {
       method: "POST",
       anonymous: true,
@@ -4531,7 +4614,7 @@
   async function fetchYouTubeMusicRealLabel(creditsBrowseId) {
     if (!creditsBrowseId) return "";
     try {
-      const resp = await ytmPost("browse", { browseId: creditsBrowseId }, 6000);
+      const resp = await ytmPost("browse", { browseId: creditsBrowseId }, 4500);
       if (resp.status !== 200) return "";
       const cj = safeJsonParse(resp.text);
       if (!cj) return "";
@@ -4743,8 +4826,10 @@
         return String(a.year || "9999").localeCompare(String(b.year || "9999"));
       });
 
-      for (const h of rankedHits.slice(0, maxResults)) {
-        const det = await fetchYouTubeMusicAlbumDetail(h.browseId);
+      const fetchedYtm = await Promise.all(
+        rankedHits.slice(0, maxResults).map((h) => fetchYouTubeMusicAlbumDetail(h.browseId).catch(() => null))
+      );
+      for (const det of fetchedYtm) {
         if (det) results.push(det);
       }
       return [results, null];
@@ -4809,7 +4894,7 @@
     return gmRequest(`https://api.deezer.com${path}`, {
       anonymous: true,
       headers,
-      timeout: 14000,
+      timeout: 8000,
     });
   }
 
@@ -4981,9 +5066,11 @@
 
   function buildCoverItemFromCandidate(c, keySuffix) {
     if (!c || !c.cover_url) return null;
+    const editionNote = String(c.edition_note || c.release_date || c.title || "").trim();
     return {
       id: `web_${keySuffix}_${Date.now()}`,
       source: c.platform,
+      edition_note: editionNote,
       url: c.cover_url,
       preview_url: null,
       blob: null,
@@ -4991,7 +5078,7 @@
       height: null,
       ratio: null,
       warning: null,
-      label: `${c.platform} (${c.edition_note || c.title})`,
+      label: `${c.platform} (${editionNote || c.title})`,
     };
   }
 
@@ -5240,39 +5327,38 @@
 
     for (const tq of (trackQueries || []).slice(0, 1)) {
       const term = hasArtist ? `${artist} ${tq}`.trim() : tq;
-      for (const cc of regions) {
-        try {
-          const resp = await gmRequest(
-            `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=15&country=${encodeURIComponent(cc)}`,
-            { anonymous: true, timeout: 10000 }
-          );
-          if (resp.status !== 200) continue;
-          const items = ((safeJsonParse(resp.text) || {}).results) || [];
-          for (const it of items) {
-            if (!it.collectionId || !it.trackName) continue;
-            if (!trackTitleMatchesQuery(tq, it.trackName)) continue;
-            const artSc = hasArtist ? scoreArtistMatch(artist, it.artistName, it.collectionName) : { ok: true, score: 100 };
-            if (hasArtist && artSc.score < 65) continue;
-            const albSc = scoreAlbumMatch(album, it.collectionName || "", artist);
-            let s = artSc.score + albSc.score;
-            if (localProfile && localProfile.trackCount && Number(it.trackCount) === localProfile.trackCount) s += 60;
-            if (localProfile && localProfile.year && extractYearInt(it.releaseDate) === localProfile.year) s += 25;
-            const prev = picked.get(it.collectionId);
-            if (!prev || s > prev.s) picked.set(it.collectionId, { colId: it.collectionId, cc, s });
-          }
-          if (picked.size) break;
-        } catch (_) {}
-      }
+      await Promise.all(
+        regions.map(async (cc) => {
+          try {
+            const resp = await gmRequest(
+              `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&entity=song&limit=15&country=${encodeURIComponent(cc)}`,
+              { anonymous: true, timeout: 6500 }
+            );
+            if (resp.status !== 200) return;
+            const items = ((safeJsonParse(resp.text) || {}).results) || [];
+            for (const it of items) {
+              if (!it.collectionId || !it.trackName) continue;
+              if (!trackTitleMatchesQuery(tq, it.trackName)) continue;
+              const artSc = hasArtist ? scoreArtistMatch(artist, it.artistName, it.collectionName) : { ok: true, score: 100 };
+              if (hasArtist && artSc.score < 65) continue;
+              const albSc = scoreAlbumMatch(album, it.collectionName || "", artist);
+              let s = artSc.score + albSc.score;
+              if (localProfile && localProfile.trackCount && Number(it.trackCount) === localProfile.trackCount) s += 60;
+              if (localProfile && localProfile.year && extractYearInt(it.releaseDate) === localProfile.year) s += 25;
+              const prev = picked.get(it.collectionId);
+              if (!prev || s > prev.s) picked.set(it.collectionId, { colId: it.collectionId, cc, s });
+            }
+          } catch (_) {}
+        })
+      );
       if (picked.size) break;
     }
 
     const ordered = Array.from(picked.values()).sort((a, b) => b.s - a.s).slice(0, 2);
-    const out = [];
-    for (const item of ordered) {
-      const det = await fetchAppleMusicAlbumDetail(item.colId, item.cc);
-      if (det) out.push(tagCandidateNotePrefix(det, "曲目反查"));
-    }
-    return out;
+    const fetched = await Promise.all(
+      ordered.map((item) => fetchAppleMusicAlbumDetail(item.colId, item.cc).catch(() => null))
+    );
+    return fetched.filter(Boolean).map((det) => tagCandidateNotePrefix(det, "曲目反查"));
   }
 
   async function rescueDeezerByTrack(album, artist, trackQueries, localProfile = null) {
@@ -5314,12 +5400,10 @@
     }
 
     const ordered = Array.from(picked.values()).sort((a, b) => b.s - a.s).slice(0, 2);
-    const out = [];
-    for (const item of ordered) {
-      const det = await fetchDeezerAlbumDetail(item.aid, preferEnglish, "曲目反查");
-      if (det) out.push(det);
-    }
-    return out;
+    const fetched = await Promise.all(
+      ordered.map((item) => fetchDeezerAlbumDetail(item.aid, preferEnglish, "曲目反查").catch(() => null))
+    );
+    return fetched.filter(Boolean);
   }
 
   async function rescueSpotifyByTrack(album, artist, trackQueries, cid, csec, localProfile = null) {
@@ -5451,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.62",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.63",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -5590,7 +5674,7 @@
     else if (platform === "YouTube Music") res = await searchYouTubeMusic(album, artist, 2, localProfile);
     else if (platform === "Apple Music") res = await searchAppleMusic(album, artist, 2, localProfile);
     else if (platform === "Deezer") res = await searchDeezer(album, artist, 2, localProfile);
-    else if (platform === "MusicBrainz") res = await searchMusicBrainz(album, artist, 2, localProfile);
+    else if (platform === "MusicBrainz") res = await searchMusicBrainz(album, artist, 2, localProfile, { isRetry: true });
     else return [[], `未知平台 ${platform}`];
 
     const items = Array.isArray(res[0]) ? res[0] : [];
@@ -5628,6 +5712,7 @@
   }
 
   async function aggregateMetadata(album, artist, settings, localContext = null) {
+    const tSearchStart = Date.now();
     const query = `${artist} ${album}`.trim();
     const rymUrl = `https://rateyourmusic.com/search?searchterm=${encodeURIComponent(query)}`;
     const bcUrl = `https://bandcamp.com/search?q=${encodeURIComponent(query)}`;
@@ -5639,41 +5724,281 @@
     const hasLocal = !!(localContext && localContext.files && localContext.files.length);
     const localProfile = hasLocal ? localContext.profile || buildLocalAudioProfile(localContext.files) : null;
     const trackMode = (localContext && localContext.trackNumberMode) || settings.track_number_mode || "per_disc";
-
-    // === Stage 1: Concurrent 7-platform search ===
-    const [discogsRes, bcRes, spRes, ytmRes, amRes, dzRes, mbRes] = await Promise.all([
-      hasDiscogsToken
-        ? searchDiscogs(album, artist, settings.discogs_token, 3, hasLocal ? { ...localContext, profile: localProfile } : null)
-        : Promise.resolve([[], null, null]),
-      searchBandcamp(album, artist, 2, localProfile),
-      hasSpotifyKey
-        ? searchSpotify(album, artist, settings.spotify_client_id, settings.spotify_client_secret, 2, localProfile)
-        : Promise.resolve([[], null]),
-      searchYouTubeMusic(album, artist, 2, localProfile),
-      searchAppleMusic(album, artist, 2, localProfile),
-      searchDeezer(album, artist, 2, localProfile),
-      searchMusicBrainz(album, artist, 2, localProfile),
-    ]);
-    const discogsProbeStats = Array.isArray(discogsRes) ? discogsRes[2] || null : null;
+    const priorityOrder = normalizeSourcePriority(settings.source_priority);
+    const onPlatformUpdate = localContext && typeof localContext.onPlatformUpdate === "function" ? localContext.onPlatformUpdate : null;
+    const onProgress = localContext && typeof localContext.onProgress === "function" ? localContext.onProgress : null;
+    const isStillActive = () => !(localContext && typeof localContext.isStillActive === "function" && !localContext.isStillActive());
 
     const platformItems = {
-      Discogs: Array.isArray(discogsRes[0]) ? discogsRes[0].slice() : [],
-      Bandcamp: Array.isArray(bcRes[0]) ? bcRes[0].slice() : [],
-      Spotify: Array.isArray(spRes[0]) ? spRes[0].slice() : [],
-      "YouTube Music": Array.isArray(ytmRes[0]) ? ytmRes[0].slice() : [],
-      "Apple Music": Array.isArray(amRes[0]) ? amRes[0].slice() : [],
-      Deezer: Array.isArray(dzRes[0]) ? dzRes[0].slice() : [],
-      MusicBrainz: Array.isArray(mbRes[0]) ? mbRes[0].slice() : [],
+      Discogs: [],
+      Bandcamp: [],
+      Spotify: [],
+      "YouTube Music": [],
+      "Apple Music": [],
+      Deezer: [],
+      MusicBrainz: [],
     };
     const platformErrs = {
-      Discogs: discogsRes[1] || null,
-      Bandcamp: bcRes[1] || null,
-      Spotify: spRes[1] || null,
-      "YouTube Music": ytmRes[1] || null,
-      "Apple Music": amRes[1] || null,
-      Deezer: dzRes[1] || null,
-      MusicBrainz: mbRes[1] || null,
+      Discogs: null,
+      Bandcamp: null,
+      Spotify: null,
+      "YouTube Music": null,
+      "Apple Music": null,
+      Deezer: null,
+      MusicBrainz: null,
     };
+    const platformDone = {
+      Discogs: !hasDiscogsToken,
+      Bandcamp: false,
+      Spotify: !hasSpotifyKey,
+      "YouTube Music": false,
+      "Apple Music": false,
+      Deezer: false,
+      MusicBrainz: false,
+    };
+    let discogsProbeStats = null;
+    let spLinkedViaMb = false;
+
+    const activePlatforms = priorityOrder.filter((p) => !platformDone[p]);
+    const totalActive = Math.max(1, activePlatforms.length);
+    let stage1DoneCount = 0;
+
+    const buildSnapshot = (isFinal, phase = "stage1", progressPct = 10, statusText = "") => {
+      const rawCandidates = [];
+      const errors = [];
+      for (const p of priorityOrder) {
+        const items = platformItems[p] || [];
+        rawCandidates.push(...items);
+        if (platformErrs[p]) errors.push(platformErrs[p]);
+      }
+
+      if (hasLocal) {
+        for (const c of rawCandidates) {
+          if (c && !c._local_eval) {
+            c._local_eval = evaluateCandidateAgainstLocal(c, localContext.files, trackMode);
+          }
+        }
+      }
+
+      sortCandidatesByPriority(rawCandidates, priorityOrder);
+      if (hasLocal && rawCandidates.length) {
+        pickBestCandidateForLocal(rawCandidates, localContext.files, priorityOrder, trackMode);
+      }
+
+      let candidates = rawCandidates;
+      let filteredCandidates = [];
+      if (isFinal) {
+        const finalConsensus = buildCrossPlatformConsensus(rawCandidates, album, artist, localProfile);
+        const part = partitionCandidatesByRelevance(
+          rawCandidates,
+          album,
+          artist,
+          hasLocal ? localContext.files : [],
+          finalConsensus
+        );
+        candidates = part.primary;
+        filteredCandidates = part.filtered;
+      }
+
+      let bestLocalMatch = null;
+      if (hasLocal && candidates.length) {
+        bestLocalMatch = pickBestCandidateForLocal(candidates, localContext.files, priorityOrder, trackMode);
+        if (isFinal) {
+          for (let i = candidates.length - 1; i >= 0; i--) {
+            if (candidates[i]._discogs_extra_best && !candidates[i]._is_best_local_match) {
+              candidates.splice(i, 1);
+            }
+          }
+          if (bestLocalMatch && bestLocalMatch.bestCandidate) {
+            bestLocalMatch.bestIdx = candidates.indexOf(bestLocalMatch.bestCandidate);
+          }
+        }
+      }
+
+      const primaryCountByPlat = {};
+      for (const c of candidates) {
+        primaryCountByPlat[c.platform] = (primaryCountByPlat[c.platform] || 0) + 1;
+      }
+      const filteredCountByPlat = {};
+      for (const c of filteredCandidates) {
+        filteredCountByPlat[c.platform] = (filteredCountByPlat[c.platform] || 0) + 1;
+      }
+
+      const platformStatuses = priorityOrder.map((p) => {
+        const cnt = primaryCountByPlat[p] || 0;
+        const fCnt = filteredCountByPlat[p] || 0;
+        const err = platformErrs[p] || null;
+        const isUnconfigured =
+          (p === "Discogs" && !hasDiscogsToken) || (p === "Spotify" && !hasSpotifyKey && !spLinkedViaMb && cnt === 0);
+        if (isUnconfigured) {
+          return {
+            platform: p,
+            state: "unconfigured",
+            count: 0,
+            message: p === "Discogs" ? "需填免费 Token（点击配置）" : "未配 API（支持直链）",
+          };
+        }
+        if (!isFinal && !platformDone[p]) {
+          return { platform: p, state: "loading", count: cnt, message: "检索中..." };
+        }
+        if (err && !cnt) {
+          return { platform: p, state: "error", count: 0, message: err };
+        }
+        if (cnt > 0) {
+          return { platform: p, state: "ok", count: cnt, message: `${cnt} 条` };
+        }
+        return {
+          platform: p,
+          state: "empty",
+          count: 0,
+          message: fCnt > 0 ? "0 条 (已过滤)" : "0 条",
+        };
+      });
+
+      const anchorCand =
+        (bestLocalMatch && bestLocalMatch.bestCandidate && !bestLocalMatch.bestEval.isLowConfidence
+          ? candidates.find((c) => c._local_eval && c._local_eval.valid && !c._local_eval.isLowConfidence) || bestLocalMatch.bestCandidate
+          : candidates[0]) || null;
+      const dateRes = anchorCand ? resolveReleaseDate(anchorCand, candidates, priorityOrder) : null;
+      const recSources = chooseRecommendedSources(candidates, priorityOrder);
+      const covers = [];
+      const seenCov = new Set();
+      candidates.forEach((c, i) => {
+        if (!c.cover_url || seenCov.has(c.cover_url)) return;
+        seenCov.add(c.cover_url);
+        const item = buildCoverItemFromCandidate(c, i);
+        if (item) covers.push(item);
+      });
+
+      return {
+        query,
+        query_album: album,
+        query_artist: artist,
+        rym_search_url: rymUrl,
+        bc_search_url: bcUrl,
+        ytm_search_url: ytmUrl,
+        am_search_url: amUrl,
+        candidates,
+        filtered_candidates: filteredCandidates,
+        date_resolution: dateRes,
+        recommended_sources: recSources,
+        covers,
+        errors,
+        platform_statuses: platformStatuses,
+        discogs_probe_stats: discogsProbeStats,
+        best_local_match: bestLocalMatch,
+        phase,
+        progress_pct: progressPct,
+        status_text: statusText,
+        elapsed_ms: Date.now() - tSearchStart,
+      };
+    };
+
+    const emitPartial = (phase, pct, statusText) => {
+      if (!onPlatformUpdate || !isStillActive()) return;
+      try {
+        onPlatformUpdate(buildSnapshot(false, phase, pct, statusText));
+      } catch (_) {}
+    };
+
+    // Immediate initial progress & loading pills
+    emitPartial(
+      "stage1",
+      8,
+      hasLocal
+        ? `正在并发检索全平台（0/${totalActive} 完成），并结合本地 ${localProfile.trackCount} 首音频比对 Discogs 多版本...`
+        : `正在并发检索全平台（0/${totalActive} 完成）...`
+    );
+
+    // Early zero-auth Spotify rescue promise triggered the moment MusicBrainz finishes during Stage 1
+    let earlyMbSpotifyJob = null;
+
+    const wrapStage1 = (plat, promiseFactory) =>
+      Promise.resolve()
+        .then(promiseFactory)
+        .catch((e) => [[], `${plat} 查询异常: ${e && e.message ? e.message : String(e)}`, null])
+        .then((res) => {
+          const items = Array.isArray(res && res[0]) ? res[0].slice() : [];
+          const err = (res && res[1]) || null;
+          if (plat === "Discogs" && Array.isArray(res) && res[2]) {
+            discogsProbeStats = res[2];
+          }
+          platformItems[plat] = items;
+          platformErrs[plat] = err;
+          platformDone[plat] = true;
+          stage1DoneCount += 1;
+
+          // If MusicBrainz returned a linked Spotify album URL and Spotify API is unconfigured, kick off zero-auth fetch right now in parallel!
+          if (plat === "MusicBrainz" && !hasSpotifyKey && items.length && !earlyMbSpotifyJob) {
+            const spUrl = items.map((c) => c && c._linked_urls && c._linked_urls.spotify).find(Boolean);
+            if (spUrl) {
+              earlyMbSpotifyJob = fetchSpotifyByUrl(spUrl, "", "", "MB关联")
+                .then((fetched) => {
+                  const cand = Array.isArray(fetched) ? fetched[0] : fetched;
+                  if (!cand) return;
+                  tagCandidateNotePrefix(cand, "MB关联");
+                  if (verifyRescuedCandidate(cand, album, artist, hasLocal ? localContext.files : [], trackMode, null)) {
+                    const dup = platformItems.Spotify.some((x) => x && x.platform_id === cand.platform_id);
+                    if (!dup) {
+                      platformItems.Spotify.unshift(cand);
+                      spLinkedViaMb = true;
+                    }
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+
+          const pct = Math.min(80, Math.round(8 + (stage1DoneCount / totalActive) * 72));
+          const waitingList = activePlatforms.filter((p) => !platformDone[p]);
+          const msg = waitingList.length
+            ? `已返回 ${stage1DoneCount}/${totalActive} 个平台，正在等待 ${waitingList.join(" / ")}...`
+            : `全平台首轮检索完成（${totalActive}/${totalActive}），正在核对关联与补救...`;
+          emitPartial("stage1", pct, msg);
+          return res;
+        });
+
+    // === Stage 1: Concurrent 7-platform search with per-platform streaming updates ===
+    const stage1Tasks = [];
+    if (hasDiscogsToken) {
+      stage1Tasks.push(
+        wrapStage1("Discogs", () =>
+          searchDiscogs(
+            album,
+            artist,
+            settings.discogs_token,
+            3,
+            hasLocal
+              ? {
+                  ...localContext,
+                  profile: localProfile,
+                  onProgress: (msg) => {
+                    const pct = Math.min(78, Math.round(8 + (stage1DoneCount / totalActive) * 70 + 3));
+                    if (onProgress) onProgress(msg, pct);
+                  },
+                }
+              : null
+          )
+        )
+      );
+    }
+    stage1Tasks.push(wrapStage1("Bandcamp", () => searchBandcamp(album, artist, 2, localProfile)));
+    if (hasSpotifyKey) {
+      stage1Tasks.push(
+        wrapStage1("Spotify", () =>
+          searchSpotify(album, artist, settings.spotify_client_id, settings.spotify_client_secret, 2, localProfile)
+        )
+      );
+    }
+    stage1Tasks.push(wrapStage1("YouTube Music", () => searchYouTubeMusic(album, artist, 2, localProfile)));
+    stage1Tasks.push(wrapStage1("Apple Music", () => searchAppleMusic(album, artist, 2, localProfile)));
+    stage1Tasks.push(wrapStage1("Deezer", () => searchDeezer(album, artist, 2, localProfile)));
+    stage1Tasks.push(wrapStage1("MusicBrainz", () => searchMusicBrainz(album, artist, 2, localProfile)));
+
+    await Promise.all(stage1Tasks);
+    if (earlyMbSpotifyJob) {
+      await Promise.race([earlyMbSpotifyJob, sleep(2500)]);
+    }
 
     // Evaluate Stage 1 candidates against local files (if present) so consensus & rescue know which platforms truly hit!
     const allStage1 = Object.values(platformItems).flat();
@@ -5697,9 +6022,9 @@
         return sc && sc.accepted && sc.artistScore >= 65;
       });
     };
+    const isHardPlatformFailure = (plat) => /HTTP 401|HTTP 403|超时|timeout|网络错误|Token/i.test(String(platformErrs[plat] || ""));
 
     // === Stage 2A: Cross-platform MusicBrainz url-rels direct link rescue ===
-    let spLinkedViaMb = false;
     const mbUrlJobs = [];
     const linked = consensus.mbLinkedUrls || {};
     const queueMbLink = (plat, url, fetcher) => {
@@ -5723,7 +6048,7 @@
       );
     };
 
-    if (linked.spotify && (!hasSpotifyKey || !hasTrustedHit("Spotify"))) {
+    if (linked.spotify && (!hasSpotifyKey || !hasTrustedHit("Spotify")) && !spLinkedViaMb) {
       queueMbLink("Spotify", linked.spotify, (u) =>
         fetchSpotifyByUrl(u, hasSpotifyKey ? settings.spotify_client_id : "", hasSpotifyKey ? settings.spotify_client_secret : "", "MB关联")
       );
@@ -5737,176 +6062,64 @@
     if (linked.appleMusic) {
       queueMbLink("Apple Music", linked.appleMusic, (u) => fetchAppleMusicByUrl(u));
     }
-    if (linked.deezer && !/HTTP 403/.test(String(platformErrs.Deezer || ""))) {
+    if (linked.deezer && !isHardPlatformFailure("Deezer")) {
       queueMbLink("Deezer", linked.deezer, (u) => fetchDeezerByUrl(u));
     }
     if (linked.youtubeMusic) {
       queueMbLink("YouTube Music", linked.youtubeMusic, (u) => fetchYouTubeMusicByUrl(u));
     }
-    if (mbUrlJobs.length) await Promise.all(mbUrlJobs);
+    if (mbUrlJobs.length && isStillActive()) {
+      emitPartial("stage2a", 86, "正在按 MusicBrainz 关联外链补全未命中平台...");
+      await Promise.race([Promise.all(mbUrlJobs), sleep(5000)]);
+    }
 
-    // === Stage 2B: Distinctive Track-Title Reverse Lookup for still-missed platforms ===
+    // === Stage 2B: Distinctive Track-Title Reverse Lookup for still-missed platforms (with 5.5s soft budget) ===
     const trackQueries = hasLocal
       ? pickDistinctiveTrackQueries(localContext.files, album, artist, 2)
       : consensus.anchorTracks.length
       ? pickDistinctiveTrackQueries(consensus.anchorTracks, album, artist, 2)
       : [];
 
-    if (trackQueries.length) {
-      const stillActive = !(localContext && typeof localContext.isStillActive === "function" && !localContext.isStillActive());
-      if (stillActive) {
-        const trackJobs = [];
-        const queueTrackRescue = (plat, fn) => {
-          if (hasTrustedHit(plat)) return;
-          trackJobs.push(
-            (async () => {
-              try {
-                const rescuedList = await fn();
-                for (const cand of rescuedList || []) {
-                  if (!cand) continue;
-                  if (verifyRescuedCandidate(cand, album, artist, hasLocal ? localContext.files : [], trackMode, consensus)) {
-                    const dup = platformItems[plat].some((x) => x && x.platform_id === cand.platform_id);
-                    if (!dup) platformItems[plat].unshift(cand);
-                  }
+    if (trackQueries.length && isStillActive()) {
+      const trackJobs = [];
+      const queueTrackRescue = (plat, fn) => {
+        if (hasTrustedHit(plat) || isHardPlatformFailure(plat)) return;
+        trackJobs.push(
+          (async () => {
+            try {
+              const rescuedList = await fn();
+              for (const cand of rescuedList || []) {
+                if (!cand) continue;
+                if (verifyRescuedCandidate(cand, album, artist, hasLocal ? localContext.files : [], trackMode, consensus)) {
+                  const dup = platformItems[plat].some((x) => x && x.platform_id === cand.platform_id);
+                  if (!dup) platformItems[plat].unshift(cand);
                 }
-              } catch (_) {}
-            })()
-          );
-        };
-
-        if (hasDiscogsToken) {
-          queueTrackRescue("Discogs", () => rescueDiscogsByTrack(album, artist, trackQueries, settings.discogs_token, localProfile));
-        }
-        queueTrackRescue("Apple Music", () => rescueAppleMusicByTrack(album, artist, trackQueries, localProfile));
-        if (!/HTTP 403/.test(String(platformErrs.Deezer || ""))) {
-          queueTrackRescue("Deezer", () => rescueDeezerByTrack(album, artist, trackQueries, localProfile));
-        }
-        queueTrackRescue("YouTube Music", () => rescueYouTubeMusicByTrack(album, artist, trackQueries, localProfile));
-        if (hasSpotifyKey) {
-          queueTrackRescue("Spotify", () =>
-            rescueSpotifyByTrack(album, artist, trackQueries, settings.spotify_client_id, settings.spotify_client_secret, localProfile)
-          );
-        }
-        if (trackJobs.length) {
-          if (localContext && typeof localContext.onProgress === "function") {
-            localContext.onProgress(`正在对未命中平台执行曲目反查补搜（参考曲目「${trackQueries[0]}」）...`);
-          }
-          await Promise.all(trackJobs);
-        }
-      }
-    }
-
-    const priorityOrder = normalizeSourcePriority(settings.source_priority);
-    const rawCandidates = [];
-    const errors = [];
-    for (const p of priorityOrder) {
-      const items = platformItems[p] || [];
-      rawCandidates.push(...items);
-      if (platformErrs[p]) errors.push(platformErrs[p]);
-    }
-
-    sortCandidatesByPriority(rawCandidates, priorityOrder);
-
-    // Evaluate all candidates against local files before relevance partitioning
-    if (hasLocal && rawCandidates.length) {
-      pickBestCandidateForLocal(rawCandidates, localContext.files, priorityOrder, trackMode);
-    }
-
-    // === Stage 2C: Partition high-relevance primary candidates vs collapsed low-relevance outliers ===
-    const finalConsensus = buildCrossPlatformConsensus(rawCandidates, album, artist, localProfile);
-    const { primary: candidates, filtered: filteredCandidates } = partitionCandidatesByRelevance(
-      rawCandidates,
-      album,
-      artist,
-      hasLocal ? localContext.files : [],
-      finalConsensus
-    );
-
-    let bestLocalMatch = null;
-    if (hasLocal && candidates.length) {
-      bestLocalMatch = pickBestCandidateForLocal(candidates, localContext.files, priorityOrder, trackMode);
-      // Only keep an extra 4th+ Discogs row at the bottom of the table when it actually won overall best match!
-      for (let i = candidates.length - 1; i >= 0; i--) {
-        if (candidates[i]._discogs_extra_best && !candidates[i]._is_best_local_match) {
-          candidates.splice(i, 1);
-        }
-      }
-      if (bestLocalMatch && bestLocalMatch.bestCandidate) {
-        bestLocalMatch.bestIdx = candidates.indexOf(bestLocalMatch.bestCandidate);
-      }
-    }
-
-    // Build platform statuses strictly from primary (clean) candidates so garbage hits don't fake "ok"
-    const primaryCountByPlat = {};
-    for (const c of candidates) {
-      primaryCountByPlat[c.platform] = (primaryCountByPlat[c.platform] || 0) + 1;
-    }
-    const filteredCountByPlat = {};
-    for (const c of filteredCandidates) {
-      filteredCountByPlat[c.platform] = (filteredCountByPlat[c.platform] || 0) + 1;
-    }
-
-    const platformStatuses = priorityOrder.map((p) => {
-      const cnt = primaryCountByPlat[p] || 0;
-      const fCnt = filteredCountByPlat[p] || 0;
-      const err = platformErrs[p] || null;
-      const isUnconfigured =
-        (p === "Discogs" && !hasDiscogsToken) || (p === "Spotify" && !hasSpotifyKey && !spLinkedViaMb && cnt === 0);
-      if (isUnconfigured) {
-        return {
-          platform: p,
-          state: "unconfigured",
-          count: 0,
-          message: p === "Discogs" ? "需填免费 Token（点击配置）" : "未配 API（支持直链）",
-        };
-      }
-      if (err && !cnt) {
-        return { platform: p, state: "error", count: 0, message: err };
-      }
-      if (cnt > 0) {
-        return { platform: p, state: "ok", count: cnt, message: `${cnt} 条` };
-      }
-      return {
-        platform: p,
-        state: "empty",
-        count: 0,
-        message: fCnt > 0 ? "0 条 (已过滤)" : "0 条",
+              }
+            } catch (_) {}
+          })()
+        );
       };
-    });
 
-    const anchorCand =
-      (bestLocalMatch && bestLocalMatch.bestCandidate && !bestLocalMatch.bestEval.isLowConfidence
-        ? candidates.find((c) => c._local_eval && c._local_eval.valid && !c._local_eval.isLowConfidence) || bestLocalMatch.bestCandidate
-        : candidates[0]) || null;
-    const dateRes = anchorCand ? resolveReleaseDate(anchorCand, candidates, priorityOrder) : null;
-    const recSources = chooseRecommendedSources(candidates, priorityOrder);
-    const covers = [];
-    const seenCov = new Set();
-    candidates.forEach((c, i) => {
-      if (!c.cover_url || seenCov.has(c.cover_url)) return;
-      seenCov.add(c.cover_url);
-      const item = buildCoverItemFromCandidate(c, i);
-      if (item) covers.push(item);
-    });
+      if (hasDiscogsToken) {
+        queueTrackRescue("Discogs", () => rescueDiscogsByTrack(album, artist, trackQueries, settings.discogs_token, localProfile));
+      }
+      queueTrackRescue("Apple Music", () => rescueAppleMusicByTrack(album, artist, trackQueries, localProfile));
+      queueTrackRescue("Deezer", () => rescueDeezerByTrack(album, artist, trackQueries, localProfile));
+      queueTrackRescue("YouTube Music", () => rescueYouTubeMusicByTrack(album, artist, trackQueries, localProfile));
+      if (hasSpotifyKey) {
+        queueTrackRescue("Spotify", () =>
+          rescueSpotifyByTrack(album, artist, trackQueries, settings.spotify_client_id, settings.spotify_client_secret, localProfile)
+        );
+      }
+      if (trackJobs.length) {
+        const msg = `正在对未命中平台执行曲目反查补搜（参考曲目「${trackQueries[0]}」）...`;
+        if (onProgress) onProgress(msg, 93);
+        emitPartial("stage2b", 93, msg);
+        await Promise.race([Promise.all(trackJobs), sleep(5500)]);
+      }
+    }
 
-    return {
-      query,
-      query_album: album,
-      query_artist: artist,
-      rym_search_url: rymUrl,
-      bc_search_url: bcUrl,
-      ytm_search_url: ytmUrl,
-      am_search_url: amUrl,
-      candidates,
-      filtered_candidates: filteredCandidates,
-      date_resolution: dateRes,
-      recommended_sources: recSources,
-      covers,
-      errors,
-      platform_statuses: platformStatuses,
-      discogs_probe_stats: discogsProbeStats,
-      best_local_match: bestLocalMatch,
-    };
+    return buildSnapshot(true, "done", 100, "");
   }
 
   async function parseReleaseByUrl(url, settings) {
@@ -10402,6 +10615,215 @@
     return text;
   }
 
+  // --- 8.5 Context-Aware Fullwidth / Halfwidth Punctuation Detection & Conversion ---
+  // Only Chinese & Japanese (Han + Kana) conventionally use fullwidth punctuation; Korean uses halfwidth.
+  const CJK_PUNCT_CHAR_RE = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF]/;
+  const WESTERN_WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u024F\u0400-\u04FF\u0370-\u03FF\uAC00-\uD7AF]/;
+  const FULLWIDTH_TO_HALFWIDTH_MAP = {
+    "\uFF01": "!", // ！
+    "\uFF02": '"', // ＂
+    "\uFF03": "#", // ＃
+    "\uFF04": "$", // ＄
+    "\uFF05": "%", // ％
+    "\uFF06": "&", // ＆
+    "\uFF07": "'", // ＇
+    "\uFF08": "(", // （
+    "\uFF09": ")", // ）
+    "\uFF0A": "*", // ＊
+    "\uFF0B": "+", // ＋
+    "\uFF0C": ",", // ，
+    "\uFF0D": "-", // －
+    "\uFF0E": ".", // ．
+    "\uFF0F": "/", // ／
+    "\uFF1A": ":", // ：
+    "\uFF1B": ";", // ；
+    "\uFF1C": "<", // ＜
+    "\uFF1D": "=", // ＝
+    "\uFF1E": ">", // ＞
+    "\uFF1F": "?", // ？
+    "\uFF20": "@", // ＠
+    "\uFF3B": "[", // ［
+    "\uFF3D": "]", // ］
+    "\uFF5B": "{", // ｛
+    "\uFF5D": "}", // ｝
+    "\uFF5E": "~", // ～
+    "\u3000": " ", // 全角空格
+    "\u2018": "'", // ‘
+    "\u2019": "'", // ’
+    "\u201C": '"', // “
+    "\u201D": '"', // ”
+  };
+  const CJK_HALFWIDTH_TO_FULLWIDTH_MAP = {
+    ",": "\uFF0C", // ，
+    "!": "\uFF01", // ！
+    "?": "\uFF1F", // ？
+    ";": "\uFF1B", // ；
+    ":": "\uFF1A", // ：
+  };
+
+  function findNearestNonSpaceChar(str, idx, step, skipChars = "") {
+    let i = idx + step;
+    while (i >= 0 && i < str.length) {
+      const ch = str[i];
+      if (!/\s/.test(ch) && (!skipChars || !skipChars.includes(ch))) return ch;
+      i += step;
+    }
+    return "";
+  }
+
+  function convertWesternFullwidthPunctuation(raw) {
+    const src = String(raw || "");
+    if (!src) return src;
+    const hasCjk = CJK_PUNCT_CHAR_RE.test(src);
+
+    // Step 1: Convert paired fullwidth brackets whose interior is non-CJK and not preceded by CJK
+    let out = src;
+    const bracketPairs = [
+      [/\uFF08([^\uFF08\uFF09]*)\uFF09/g, "(", ")"],
+      [/\uFF3B([^\uFF3B\uFF3D]*)\uFF3D/g, "[", "]"],
+      [/\uFF5B([^\uFF5B\uFF5D]*)\uFF5D/g, "{", "}"],
+    ];
+    for (const [re, openCh, closeCh] of bracketPairs) {
+      out = out.replace(re, (match, inner, offset, fullStr) => {
+        if (CJK_PUNCT_CHAR_RE.test(inner)) return match;
+        const prevNonSpace = findNearestNonSpaceChar(fullStr, offset, -1);
+        if (hasCjk && prevNonSpace && CJK_PUNCT_CHAR_RE.test(prevNonSpace)) return match;
+        const prevImmediate = offset > 0 ? fullStr[offset - 1] : "";
+        const needLeadingSpace = prevImmediate && WESTERN_WORD_CHAR_RE.test(prevImmediate);
+        return `${needLeadingSpace ? " " : ""}${openCh}${inner.trim()}${closeCh}`;
+      });
+    }
+
+    // Step 2: Convert remaining fullwidth punctuation & curly quotes in Western context
+    const bracketChars = "\uFF08\uFF09\uFF3B\uFF3D\uFF5B\uFF5D";
+    let res = "";
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i];
+      const mapped = FULLWIDTH_TO_HALFWIDTH_MAP[ch];
+      if (!mapped) {
+        res += ch;
+        continue;
+      }
+      if (hasCjk && bracketChars.includes(ch)) {
+        res += ch;
+        continue;
+      }
+      if (hasCjk) {
+        const left = findNearestNonSpaceChar(out, i, -1);
+        const right = findNearestNonSpaceChar(out, i, 1);
+        if ((left && CJK_PUNCT_CHAR_RE.test(left)) || (right && CJK_PUNCT_CHAR_RE.test(right))) {
+          res += ch;
+          continue;
+        }
+        if (!WESTERN_WORD_CHAR_RE.test(left || "") && !WESTERN_WORD_CHAR_RE.test(right || "")) {
+          res += ch;
+          continue;
+        }
+      }
+      res += mapped;
+      // Add clean post-punctuation space for fullwidth , ; : ! ? followed directly by a Western letter (not digits like 12:30)
+      if ((mapped === "," || mapped === ";" || mapped === ":" || mapped === "!" || mapped === "?") && i + 1 < out.length) {
+        const nextCh = out[i + 1];
+        if (/[A-Za-z\u00C0-\u024F\u0400-\u04FF\u0370-\u03FF]/.test(nextCh)) {
+          res += " ";
+        }
+      }
+    }
+    return res.replace(/[ ]{2,}/g, " ");
+  }
+
+  function convertCjkHalfwidthPunctuation(raw) {
+    const src = String(raw || "");
+    if (!src || !CJK_PUNCT_CHAR_RE.test(src)) return src;
+
+    // Step 1: Convert halfwidth parentheses (...) ONLY when the content inside contains Chinese/Japanese characters
+    // (Leaves standard English suffixes like "晴天 (Live)", "夜に駆ける (Remix)", "(feat. XXX)" completely untouched!)
+    let out = src.replace(/([ ]?)\(([^()]+)\)/g, (match, leadSpace, inner, offset, fullStr) => {
+      if (!CJK_PUNCT_CHAR_RE.test(inner)) return match;
+      const beforeLead = offset > 0 ? fullStr[offset - 1] : "";
+      // Fullwidth "（" carries its own left visual margin; drop redundant space before it
+      const keepSpace = !CJK_PUNCT_CHAR_RE.test(beforeLead) && leadSpace && !beforeLead ? leadSpace : "";
+      return `${keepSpace}\uFF08${inner.trim()}\uFF09`;
+    });
+
+    // Step 2: Convert halfwidth , ! ? ; : adjacent to Chinese/Japanese characters
+    const punctSkip = ",!?;:\uFF0C\uFF01\uFF1F\uFF1B\uFF1A";
+    let res = "";
+    for (let i = 0; i < out.length; i++) {
+      const ch = out[i];
+      const mapped = CJK_HALFWIDTH_TO_FULLWIDTH_MAP[ch];
+      if (!mapped) {
+        res += ch;
+        continue;
+      }
+      const leftWord = findNearestNonSpaceChar(out, i, -1, punctSkip);
+      const rightWord = findNearestNonSpaceChar(out, i, 1, punctSkip);
+      const leftIsCjk = !!(leftWord && CJK_PUNCT_CHAR_RE.test(leftWord));
+      const rightIsCjk = !!(rightWord && CJK_PUNCT_CHAR_RE.test(rightWord));
+
+      // Colon requires CJK on the left so "12:30 梦" and "feat: 周杰伦" are never touched
+      const shouldConvert = ch === ":" ? leftIsCjk : leftIsCjk || (rightIsCjk && !WESTERN_WORD_CHAR_RE.test(leftWord || ""));
+      if (!shouldConvert) {
+        res += ch;
+        continue;
+      }
+      res += mapped;
+      // Collapse a single redundant halfwidth space immediately after fullwidth punctuation before CJK
+      if (i + 1 < out.length && out[i + 1] === " ") {
+        const afterSpace = out[i + 2] || "";
+        if (CJK_PUNCT_CHAR_RE.test(afterSpace)) {
+          i += 1;
+        }
+      }
+    }
+    return res;
+  }
+
+  function analyzePunctuationIssues({ albumTitle = "", tracks = [], unlinkedArtists = [] } = {}) {
+    const western = { count: 0, albumAffected: false, trackCount: 0, artistCount: 0, example: null };
+    const cjk = { count: 0, albumAffected: false, trackCount: 0, artistCount: 0, example: null };
+
+    const checkText = (raw, kind) => {
+      const s = String(raw || "").trim();
+      if (!s) return;
+      const wFixed = convertWesternFullwidthPunctuation(s);
+      if (wFixed !== s) {
+        western.count += 1;
+        if (kind === "album") western.albumAffected = true;
+        else if (kind === "track") western.trackCount += 1;
+        else if (kind === "artist") western.artistCount += 1;
+        if (!western.example) western.example = { before: s, after: wFixed };
+      }
+      const cFixed = convertCjkHalfwidthPunctuation(s);
+      if (cFixed !== s) {
+        cjk.count += 1;
+        if (kind === "album") cjk.albumAffected = true;
+        else if (kind === "track") cjk.trackCount += 1;
+        else if (kind === "artist") cjk.artistCount += 1;
+        if (!cjk.example) cjk.example = { before: s, after: cFixed };
+      }
+    };
+
+    checkText(albumTitle, "album");
+    for (const t of tracks || []) {
+      checkText(typeof t === "string" ? t : t && t.title, "track");
+    }
+    const seenArt = new Set();
+    for (const a of unlinkedArtists || []) {
+      const name = typeof a === "string" ? a : a && a.name;
+      const k = String(name || "").trim();
+      if (!k || seenArt.has(k)) continue;
+      seenArt.add(k);
+      checkText(k, "artist");
+    }
+
+    return {
+      westernFullwidth: western,
+      cjkHalfwidth: cjk,
+      hasAny: western.count > 0 || cjk.count > 0,
+    };
+  }
+
   // =========================================================================
   // 9. Native In-Page NetEase Form Autofiller (Direct DOM, Zero Wind Control!)
   // =========================================================================
@@ -12487,6 +12909,73 @@
     }
     .title-format-label { font-size: 12px; font-weight: 600; color: #475467; white-space: nowrap; }
     .title-format-bar select { width: auto; min-width: 365px; max-width: 100%; padding: 5px 10px; font-size: 13px; }
+    .format-card-controls {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 10px 12px; background: #f8fafc; border: 1px solid #e5e8f0; border-radius: 9px;
+    }
+    .format-card-controls select { width: auto; min-width: 360px; max-width: 100%; padding: 6px 10px; font-size: 13px; }
+    .format-card-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .format-restore-row {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0; font-size: 12px; color: #64748b;
+    }
+    .punct-alert-box {
+      margin-top: 10px; padding: 10px 12px; border-radius: 9px;
+      background: #fffbeb; border: 1px solid #fcd34d; color: #92400e;
+      font-size: 12.5px; line-height: 1.5; display: flex; flex-direction: column; gap: 8px;
+    }
+    .punct-alert-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .punct-alert-text { flex: 1; min-width: 220px; }
+    .punct-example-chip {
+      display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 5px;
+      background: rgba(255, 255, 255, 0.78); border: 1px solid #fde68a;
+      color: #78350f; font-size: 11.5px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .search-progress-wrap {
+      margin-top: 6px; display: flex; align-items: center; gap: 10px;
+    }
+    .search-progress-track {
+      flex: 1; height: 7px; border-radius: 999px; background: #e2e8f0; overflow: hidden; position: relative;
+    }
+    .search-progress-bar {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb, #38bdf8, #2563eb);
+      background-size: 200% 100%;
+      transition: width 0.28s ease;
+    }
+    .search-progress-bar.running { animation: wbSearchShimmer 1.4s linear infinite; }
+    .search-progress-bar.done { background: #16a34a; animation: none; }
+    @keyframes wbSearchShimmer { 0% { background-position: 200% 0; } 100% { background-position: 0% 0; } }
+    .search-progress-pct {
+      font-size: 11.5px; font-weight: 700; color: #2563eb; min-width: 38px; text-align: right; white-space: nowrap;
+    }
+    .search-progress-pct.done { color: #15803d; }
+    .cand-plat-head { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .cand-cover-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 1px 5px; border-radius: 5px; border: 1px solid #bfdbfe; background: #eff6ff;
+      color: #1d4ed8; font-size: 11px; line-height: 1.25; cursor: pointer; user-select: none;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .cand-cover-badge:hover, .cand-cover-badge:focus {
+      background: #2563eb; border-color: #2563eb; color: #fff; outline: none;
+    }
+    .cover-float-preview {
+      position: fixed; z-index: 2147483647; width: 240px; padding: 8px;
+      border-radius: 10px; background: #0f172a; color: #f8fafc;
+      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.42); border: 1px solid rgba(148, 163, 184, 0.3);
+      pointer-events: none;
+    }
+    .cover-float-img-box {
+      width: 224px; height: 224px; border-radius: 6px; background: #1e293b;
+      display: flex; align-items: center; justify-content: center; overflow: hidden;
+    }
+    .cover-float-img-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .cover-float-cap {
+      margin-top: 6px; font-size: 11.5px; line-height: 1.4; color: #cbd5e1; word-break: break-word;
+    }
 
     .track-artist-cell { display: flex; flex-direction: column; gap: 6px; }
     .track-artist-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -12641,8 +13130,13 @@
     .cover-thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
     .zoom-btn { position: absolute; right: 6px; bottom: 6px; background: rgba(0,0,0,0.65); color: #fff; border: none; border-radius: 5px; padding: 2px 6px; font-size: 11px; cursor: pointer; }
     .cover-info { padding: 6px 8px; font-size: 11px; }
-    .cover-source { font-weight: 700; }
-    .cover-dims { color: #667085; }
+    .cover-source { font-weight: 700; color: #0f172a; }
+    .cover-edition {
+      color: #475569; font-size: 10.5px; line-height: 1.35; margin-top: 1px;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      word-break: break-word;
+    }
+    .cover-dims { color: #667085; margin-top: 2px; }
     .cover-warn { color: #dc2626; font-weight: 600; margin-top: 2px; }
     .cover-warn-amber { color: #d97706; font-weight: 600; margin-top: 2px; }
     .cover-warn-red { color: #dc2626; font-weight: 600; margin-top: 2px; }
@@ -12724,7 +13218,6 @@
     .artist-id-exact-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #dcfce7; color: #15803d; border: 1px solid #86efac; line-height: 1.4; }
     .artist-fuzzy-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #f5f3ff; color: #6d28d9; border: 1px solid #c4b5fd; line-height: 1.4; }
     .artist-result-sub { font-size: 12px; color: #667085; }
-    .artist-summary-inline { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .unlinked-footer { margin-top: 12px; padding: 10px 12px; border-top: 1px solid #e5e8f0; background: #f8fafc; border-radius: 0 0 8px 8px; font-size: 13px; color: #475467; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
     .unlinked-link-btn { border: none; background: transparent; color: #2563eb; font-weight: 600; cursor: pointer; text-decoration: underline; font-size: 13px; }
     .pagination-bar { margin-top: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; flex-wrap: wrap; }
@@ -12836,6 +13329,7 @@
 
   const WORKBENCH_HTML = `
     <div id="wbFloatingTip" class="floating-tip hidden"></div>
+    <div id="wbCoverFloatPreview" class="cover-float-preview hidden"></div>
     <div id="wbTrackTitleMenu" class="track-title-popover hidden"></div>
     <button id="fabOpenWorkbench" class="fab-btn" type="button">🎵 专辑上传助手</button>
 
@@ -12862,7 +13356,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.62</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.63</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -12923,6 +13417,10 @@
                 </div>
               </div>
               <div id="searchStatus" class="status-msg"></div>
+              <div id="searchProgressWrap" class="search-progress-wrap hidden">
+                <div class="search-progress-track"><div id="searchProgressBar" class="search-progress-bar"></div></div>
+                <span id="searchProgressPct" class="search-progress-pct">0%</span>
+              </div>
               <div id="platformStatusBar" class="platform-status-bar hidden"></div>
               <div id="searchErrors" class="warn-box hidden"></div>
 
@@ -12949,16 +13447,6 @@
                 <div class="field">
                   <div id="albumTitleLabelRow" class="label-row">
                     <label>* 专辑名</label>
-                    <div id="albumTitleFmtWrap" class="title-fmt-wrap">
-                      <button id="btnAlbumTitleFmtMenu" type="button" class="btn btn-ghost btn-xs">✨ 格式规范化 ▾</button>
-                      <div id="albumTitleFmtMenu" class="title-fmt-menu hidden">
-                        <button type="button" class="title-fmt-opt" data-mode="title_all">① 所有单词首字母大写+保留部分全大写规则（Discogs规范）</button>
-                        <button type="button" class="title-fmt-opt" data-mode="title_rym">② 部分单词首字母大写+保留部分全大写规则（RYM规范）</button>
-                        <button type="button" class="title-fmt-opt" data-mode="lower">③ 全部小写</button>
-                        <button type="button" class="title-fmt-opt" data-mode="upper">④ 全部大写</button>
-                        <button id="btnRestoreOrigAlbumTitle" type="button" class="title-fmt-opt restore hidden">↩ 恢复原始专辑名</button>
-                      </div>
-                    </div>
                   </div>
                   <textarea id="fTitle" class="auto-wrap-input" rows="1" placeholder="专辑名称"></textarea>
                 </div>
@@ -12983,7 +13471,7 @@
                 <div class="field">
                   <div class="label-row" style="justify-content:flex-start;gap:6px;">
                     <label>* 发行时间 (YYYY-MM-DD)</label>
-                    <span id="dateResolutionInfoBtn" class="date-info-icon hidden" tabindex="0" aria-label="发行日期补齐规则说明">ℹ</span>
+                    <span id="dateResolutionInfoBtn" class="date-info-icon hidden" tabindex="0" aria-label="发行日期补齐规则说明">i</span>
                   </div>
                   <input id="fDate" type="text" placeholder="例如 1992-11-09" />
                   <div id="fDateErr" class="field-err-hint hidden"></div>
@@ -13135,18 +13623,36 @@
                 <button id="btnAddTrack" type="button" class="btn btn-secondary btn-sm">+ 手动加一首</button>
                 <span class="tracks-split-tip">💡 提示：将鼠标移至两首曲目之间的横线上，可点击「分碟 / 取消分碟」</span>
               </div>
+            </section>
 
-              <div class="title-format-bar">
-                <span class="title-format-label">✨ 格式规范化：</span>
+            <!-- Unified Format Normalization Section (between Step 2 & Step 3) -->
+            <section class="card" id="formatNormCard">
+              <div class="card-header" style="margin-bottom:10px;">
+                <h2>✨ 格式规范化</h2>
+                <span class="sub-hint" style="margin:0;">统一规范专辑名、曲目列表与未关联艺人名，并自动检测全 / 半角标点</span>
+              </div>
+              <div class="format-card-controls">
+                <span class="title-format-label">规范规则：</span>
                 <select id="trackTitleFormatSelect">
                   <option value="title_all">① 所有单词首字母大写+保留部分全大写规则（Discogs规范）</option>
                   <option value="title_rym">② 部分单词首字母大写+保留部分全大写规则（RYM规范）</option>
                   <option value="lower">③ 全部小写</option>
                   <option value="upper">④ 全部大写</option>
                 </select>
-                <button id="btnApplyTitleFormat" type="button" class="btn btn-secondary btn-sm">✨ 批量应用到曲目</button>
-                <button id="btnRestoreOrigTitles" type="button" class="btn btn-ghost btn-sm hidden">↩ 恢复原始曲目名</button>
+                <div class="format-card-actions">
+                  <button id="btnFormatAlbumTitle" type="button" class="btn btn-secondary btn-sm">规范专辑名</button>
+                  <button id="btnApplyTitleFormat" type="button" class="btn btn-secondary btn-sm">规范曲目列表</button>
+                  <button id="btnFormatUnlinkedArtists" type="button" class="btn btn-secondary btn-sm hidden">规范未关联艺人</button>
+                  <button id="btnFormatAllTitles" type="button" class="btn btn-primary btn-sm">✨ 一键全部规范</button>
+                </div>
               </div>
+              <div id="formatRestoreRow" class="format-restore-row hidden">
+                <span>撤销修改：</span>
+                <button id="btnRestoreOrigAlbumTitle" type="button" class="btn btn-ghost btn-xs hidden">↩ 恢复原始专辑名</button>
+                <button id="btnRestoreOrigTitles" type="button" class="btn btn-ghost btn-xs hidden">↩ 恢复原始曲目名</button>
+                <button id="btnRestoreOrigUnlinkedArtists" type="button" class="btn btn-ghost btn-xs hidden">↩ 恢复未关联艺人名</button>
+              </div>
+              <div id="punctDetectBox" class="punct-alert-box hidden"></div>
             </section>
 
             <!-- Step 3 -->
@@ -13322,7 +13828,7 @@
         <button type="button" class="modal-close-outer" id="closeSettingsModal">✕</button>
         <div class="modal-content">
           <div class="modal-header settings-sticky-head">
-            <h3>设置与艺人记忆库</h3>
+            <h3>设置与记忆库</h3>
             <div class="settings-head-actions">
               <button id="btnSaveSettings" type="button" class="btn btn-primary btn-sm">💾 保存设置</button>
               <button id="btnExportBackup" type="button" class="btn btn-secondary btn-sm" title="导出全部设置、自定义全大写词表、优先级排序与艺人记忆库">📤 导出备份</button>
@@ -13368,7 +13874,10 @@
               <input id="sThreshold" type="number" step="0.01" min="1.0" max="2.0" />
             </div>
             <div class="field">
-              <label>默认格式规范化规则</label>
+              <div class="label-row" style="justify-content:flex-start;gap:6px;height:auto;margin-bottom:4px;">
+                <label style="margin:0;">默认格式规范化规则</label>
+                <span id="formatHelpInfoBtn" class="date-info-icon" tabindex="0" aria-label="默认格式规范化规则说明">i</span>
+              </div>
               <select id="sDefaultTitleFormat">
                 <option value="title_all">① 所有单词首字母大写+保留部分全大写规则（Discogs规范）</option>
                 <option value="title_rym">② 部分单词首字母大写+保留部分全大写规则（RYM规范）</option>
@@ -13515,13 +14024,14 @@
       processedCover: null,
       coverMode: "auto",
       origAlbumTitle: null,
+      formatSourceAlbumTitle: null,
+      userActedDuringSearchSeq: 0,
       artistPickerTarget: null,
       artistSearchPage: 1,
       artistSearchTotalPages: 1,
       artistSearchTotal: 0,
       artistSearchToken: 0,
       artistSearchAbort: null,
-      artistListHovered: false,
       artistPrefetchTimer: null,
       artistPrefetchRunning: false,
       artistPrefetchPaused: false,
@@ -13554,6 +14064,118 @@
     function hideFloatingTip() {
       const tip = $("wbFloatingTip");
       if (tip) tip.classList.add("hidden");
+    }
+
+    let coverFloatHoverToken = 0;
+    function hideCoverFloatPreview() {
+      coverFloatHoverToken += 1;
+      const box = $("wbCoverFloatPreview");
+      if (box) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+      }
+    }
+
+    function positionCoverFloatPreview(anchorEl) {
+      const box = $("wbCoverFloatPreview");
+      if (!box || !anchorEl || box.classList.contains("hidden")) return;
+      const rect = anchorEl.getBoundingClientRect();
+      const boxRect = box.getBoundingClientRect();
+      const vw = uiWin.innerWidth || window.innerWidth || 1280;
+      const vh = uiWin.innerHeight || window.innerHeight || 800;
+      let left = rect.right + 10;
+      if (left + boxRect.width > vw - 10) {
+        left = Math.max(10, rect.left - boxRect.width - 10);
+      }
+      let top = rect.top - 12;
+      if (top + boxRect.height > vh - 10) {
+        top = Math.max(10, vh - boxRect.height - 10);
+      }
+      if (top < 10) top = 10;
+      box.style.left = `${Math.round(left)}px`;
+      box.style.top = `${Math.round(top)}px`;
+    }
+
+    function showCoverFloatPreview(anchorEl, coverUrl, coverLabel) {
+      const box = $("wbCoverFloatPreview");
+      if (!box || !anchorEl || !coverUrl) return;
+      const myHover = ++coverFloatHoverToken;
+      const cached = (state.webCovers || []).find((wc) => wc && wc.url === coverUrl) || null;
+      const renderPopup = (src, dimsText) => {
+        if (myHover !== coverFloatHoverToken) return;
+        const cap = [coverLabel || "专辑封面", dimsText || ""].filter(Boolean).join(" · ");
+        box.innerHTML = `
+          <div class="cover-float-img-box">
+            <img src="${escapeHtml(src)}" referrerpolicy="no-referrer" alt="封面预览" />
+          </div>
+          <div class="cover-float-cap">${escapeHtml(cap)}</div>`;
+        box.classList.remove("hidden");
+        positionCoverFloatPreview(anchorEl);
+      };
+      const initDims = cached && cached.width && cached.height ? `${cached.width}×${cached.height}` : "点击放大原图";
+      renderPopup((cached && cached.preview_url) || coverUrl, initDims);
+      if (!cached || !cached.preview_url) {
+        const targetCov = cached || { url: coverUrl, blob: null, preview_url: null, width: null, height: null, ratio: null };
+        fetchRemoteCoverBlob(targetCov)
+          .then(() => {
+            if (myHover !== coverFloatHoverToken) return;
+            const dims = targetCov.width && targetCov.height ? `${targetCov.width}×${targetCov.height}` : "点击放大原图";
+            renderPopup(targetCov.preview_url || coverUrl, dims);
+            if (cached) renderCoverPool();
+          })
+          .catch(() => {});
+      }
+    }
+
+    function bindCoverHoverBadges(rootEl) {
+      if (!rootEl) return;
+      rootEl.querySelectorAll(".cand-cover-badge[data-cover-url]").forEach((badge) => {
+        const url = badge.dataset.coverUrl || "";
+        const label = badge.dataset.coverLabel || "";
+        if (!url) return;
+        badge.addEventListener("mouseenter", () => showCoverFloatPreview(badge, url, label));
+        badge.addEventListener("mouseleave", hideCoverFloatPreview);
+        badge.addEventListener("focus", () => showCoverFloatPreview(badge, url, label));
+        badge.addEventListener("blur", hideCoverFloatPreview);
+        badge.addEventListener("click", (e) => {
+          e.stopPropagation();
+          hideCoverFloatPreview();
+          const cached = (state.webCovers || []).find((wc) => wc && wc.url === url) || null;
+          const dims = cached && cached.width && cached.height ? ` · ${cached.width}×${cached.height} (${cached.ratio}:1)` : "";
+          $("lightboxImg").src = (cached && cached.preview_url) || url;
+          $("lightboxCaption").textContent = `${label}${dims}`;
+          $("lightboxModal").classList.remove("hidden");
+        });
+      });
+    }
+
+    function setSearchProgress(pct, phase = "running") {
+      const wrap = $("searchProgressWrap");
+      const bar = $("searchProgressBar");
+      const pctEl = $("searchProgressPct");
+      if (!wrap || !bar || !pctEl) return;
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      wrap.classList.remove("hidden");
+      bar.style.width = `${clamped}%`;
+      bar.classList.toggle("running", phase === "running");
+      bar.classList.toggle("done", phase === "done");
+      pctEl.classList.toggle("done", phase === "done");
+      pctEl.textContent = `${clamped}%`;
+    }
+
+    function hideSearchProgress() {
+      const wrap = $("searchProgressWrap");
+      const bar = $("searchProgressBar");
+      const pctEl = $("searchProgressPct");
+      if (wrap) wrap.classList.add("hidden");
+      if (bar) {
+        bar.style.width = "0%";
+        bar.classList.remove("running", "done");
+      }
+      if (pctEl) {
+        pctEl.textContent = "0%";
+        pctEl.classList.remove("done");
+      }
     }
 
     function hideTrackTitleMenu() {
@@ -14084,6 +14706,7 @@
       if (!state.albumArtists.length) {
         wrap.innerHTML = `<span style="font-size:12px;color:#94a3b8;">暂未添加专辑艺人，请在上方输入框检索并添加</span>`;
         syncBestMatchBannerFromState();
+        refreshFormatNormCard();
         return;
       }
       state.albumArtists.forEach((a, idx) => {
@@ -14108,6 +14731,179 @@
         wrap.appendChild(chip);
       });
       syncBestMatchBannerFromState();
+      refreshFormatNormCard();
+    }
+
+    // --- Unified Format Normalization & Punctuation Detection Card ---
+    function isUnlinkedArtistObj(a) {
+      if (!a || !String(a.name || "").trim()) return false;
+      if (String(a.ncm_id || "") === VA_NCM_ID) return false;
+      return !a.ncm_id || !!a.unlinked;
+    }
+
+    function collectUnlinkedArtistRefs() {
+      const refs = [];
+      const isVA = $("fIsVA") && $("fIsVA").checked;
+      if (!isVA) {
+        (state.albumArtists || []).forEach((a) => {
+          if (isUnlinkedArtistObj(a)) refs.push({ obj: a, scope: "album" });
+        });
+      }
+      (state.tracks || []).forEach((t) => {
+        (t && t.artists ? t.artists : []).forEach((a) => {
+          if (isUnlinkedArtistObj(a)) refs.push({ obj: a, scope: "track" });
+        });
+      });
+      return refs;
+    }
+
+    function syncFormatRestoreRow() {
+      const row = $("formatRestoreRow");
+      if (!row) return;
+      const bAlb = $("btnRestoreOrigAlbumTitle");
+      const bTrk = $("btnRestoreOrigTitles");
+      const bArt = $("btnRestoreOrigUnlinkedArtists");
+      const anyVisible =
+        (bAlb && !bAlb.classList.contains("hidden")) ||
+        (bTrk && !bTrk.classList.contains("hidden")) ||
+        (bArt && !bArt.classList.contains("hidden"));
+      row.classList.toggle("hidden", !anyVisible);
+    }
+
+    function formatScopePhrase(info) {
+      const parts = [];
+      if (info.albumAffected) parts.push("专辑名");
+      if (info.trackCount > 0) parts.push(`${info.trackCount} 首曲目`);
+      if (info.artistCount > 0) parts.push(`${info.artistCount} 位未关联艺人`);
+      return parts.join("、");
+    }
+
+    function applyPunctuationFix(direction) {
+      const fixFn = (raw) => {
+        let s = String(raw || "");
+        if (direction === "to_half" || direction === "both") s = convertWesternFullwidthPunctuation(s);
+        if (direction === "to_full" || direction === "both") s = convertCjkHalfwidthPunctuation(s);
+        return s;
+      };
+
+      let albumChanged = false;
+      let tracksChanged = false;
+      let artistsChanged = false;
+
+      const curAlbum = $("fTitle") ? $("fTitle").value : "";
+      if (curAlbum.trim()) {
+        const nextAlbum = fixFn(curAlbum);
+        if (nextAlbum !== curAlbum) {
+          if (state.origAlbumTitle === null) state.origAlbumTitle = curAlbum;
+          const prevSrc = state.formatSourceAlbumTitle !== null ? state.formatSourceAlbumTitle : state.origAlbumTitle;
+          state.formatSourceAlbumTitle = fixFn(prevSrc);
+          $("fTitle").value = nextAlbum;
+          autoResize($("fTitle"));
+          $("btnRestoreOrigAlbumTitle").classList.remove("hidden");
+          albumChanged = true;
+        }
+      }
+
+      (state.tracks || []).forEach((t) => {
+        if (!t || typeof t.title !== "string" || !t.title.trim()) return;
+        const nextT = fixFn(t.title);
+        if (nextT !== t.title) {
+          if (typeof t._orig_title !== "string") t._orig_title = t.title;
+          const prevSrc = typeof t._format_source_title === "string" ? t._format_source_title : t._orig_title;
+          t._format_source_title = fixFn(prevSrc);
+          t.title = nextT;
+          tracksChanged = true;
+        }
+      });
+
+      const unlinkedRefs = collectUnlinkedArtistRefs();
+      unlinkedRefs.forEach(({ obj }) => {
+        const curName = String(obj.name || "");
+        const nextName = fixFn(curName);
+        if (nextName !== curName) {
+          if (typeof obj._orig_name !== "string") obj._orig_name = curName;
+          const prevSrc = typeof obj._format_source_name === "string" ? obj._format_source_name : obj._orig_name;
+          obj._format_source_name = fixFn(prevSrc);
+          obj.name = nextName;
+          artistsChanged = true;
+        }
+      });
+
+      if (tracksChanged) $("btnRestoreOrigTitles").classList.remove("hidden");
+      if (artistsChanged) $("btnRestoreOrigUnlinkedArtists").classList.remove("hidden");
+      if (albumChanged || tracksChanged || artistsChanged) markBestMatchModified();
+      if (artistsChanged) renderAlbumArtists();
+      if (tracksChanged || artistsChanged) renderTracks();
+      else refreshFormatNormCard();
+    }
+
+    function refreshFormatNormCard() {
+      const btnArt = $("btnFormatUnlinkedArtists");
+      const btnRestoreArt = $("btnRestoreOrigUnlinkedArtists");
+      const unlinkedRefs = collectUnlinkedArtistRefs();
+      if (btnArt) {
+        if (unlinkedRefs.length > 0) {
+          const uniqCount = new Set(unlinkedRefs.map((r) => String(r.obj.name || "").trim().toLowerCase())).size;
+          btnArt.textContent = `规范未关联艺人 (${uniqCount})`;
+          btnArt.classList.remove("hidden");
+        } else {
+          btnArt.classList.add("hidden");
+        }
+      }
+      if (btnRestoreArt) {
+        const hasModifiedUnlinked = unlinkedRefs.some(({ obj }) => typeof obj._orig_name === "string" && obj._orig_name !== obj.name);
+        btnRestoreArt.classList.toggle("hidden", !hasModifiedUnlinked);
+      }
+      syncFormatRestoreRow();
+
+      const box = $("punctDetectBox");
+      if (!box) return;
+      const albumTitle = $("fTitle") ? $("fTitle").value : "";
+      const analysis = analyzePunctuationIssues({
+        albumTitle,
+        tracks: state.tracks || [],
+        unlinkedArtists: unlinkedRefs.map((r) => r.obj),
+      });
+      if (!analysis.hasAny) {
+        box.classList.add("hidden");
+        box.innerHTML = "";
+        return;
+      }
+
+      const rows = [];
+      if (analysis.westernFullwidth.count > 0) {
+        const w = analysis.westernFullwidth;
+        const exHtml = w.example
+          ? `<span class="punct-example-chip">${escapeHtml(w.example.before)} → ${escapeHtml(w.example.after)}</span>`
+          : "";
+        rows.push(`
+          <div class="punct-alert-row">
+            <div class="punct-alert-text">💡 检测到西文含全角标点或弯引号（${escapeHtml(formatScopePhrase(w))}）${exHtml}</div>
+            <button type="button" class="btn btn-secondary btn-xs" data-punct-fix="to_half">一键转为半角</button>
+          </div>`);
+      }
+      if (analysis.cjkHalfwidth.count > 0) {
+        const c = analysis.cjkHalfwidth;
+        const exHtml = c.example
+          ? `<span class="punct-example-chip">${escapeHtml(c.example.before)} → ${escapeHtml(c.example.after)}</span>`
+          : "";
+        rows.push(`
+          <div class="punct-alert-row">
+            <div class="punct-alert-text">💡 检测到中日文含半角标点（${escapeHtml(formatScopePhrase(c))}）${exHtml}</div>
+            <button type="button" class="btn btn-secondary btn-xs" data-punct-fix="to_full">一键转为全角</button>
+          </div>`);
+      }
+      if (analysis.westernFullwidth.count > 0 && analysis.cjkHalfwidth.count > 0) {
+        rows.push(`
+          <div class="punct-alert-row" style="justify-content:flex-end;padding-top:4px;border-top:1px dashed #fcd34d;">
+            <button type="button" class="btn btn-primary btn-xs" data-punct-fix="both">✨ 一键按语境全部转换</button>
+          </div>`);
+      }
+      box.innerHTML = rows.join("");
+      box.classList.remove("hidden");
+      box.querySelectorAll("button[data-punct-fix]").forEach((btn) => {
+        btn.addEventListener("click", () => applyPunctuationFix(btn.dataset.punctFix));
+      });
     }
 
     // --- Step 1: Search & Direct URL ---
@@ -14651,20 +15447,78 @@
       state.lastSearchQuery = { album, artist };
       const searchSeq = (state.searchSeq = (state.searchSeq || 0) + 1);
       const startedLocalRev = state.localAudioRev;
-      const localCtx = buildCurrentLocalContext((msg) => {
+      const localCtx = buildCurrentLocalContext((msg, pct) => {
+        if (state.searchSeq !== searchSeq) return;
         $("searchStatus").textContent = msg;
+        if (typeof pct === "number") setSearchProgress(pct, "running");
       }, searchSeq);
+
+      const mergeWebCoversPreservingBlobs = (incomingCovers) => {
+        const existingByUrl = new Map((state.webCovers || []).map((wc) => [wc.url, wc]));
+        return (incomingCovers || []).map((c) => {
+          const prev = existingByUrl.get(c.url);
+          if (prev) {
+            if (c.edition_note && !prev.edition_note) prev.edition_note = c.edition_note;
+            return prev;
+          }
+          return c;
+        });
+      };
+
+      const searchCtx = {
+        ...(localCtx || {}),
+        isStillActive: () => state.searchSeq === searchSeq,
+        onProgress: (msg, pct) => {
+          if (state.searchSeq !== searchSeq) return;
+          if (msg) $("searchStatus").textContent = msg;
+          if (typeof pct === "number") setSearchProgress(pct, "running");
+        },
+        onPlatformUpdate: (snap) => {
+          if (state.searchSeq !== searchSeq || !snap) return;
+          const prevSel = state.candidates[state.selectedCandidateIdx] || null;
+          state.candidates = snap.candidates || [];
+          state.filteredCandidates = snap.filtered_candidates || [];
+          state.platformStatuses = snap.platform_statuses || [];
+          state.discogsProbeStats = snap.discogs_probe_stats || state.discogsProbeStats;
+          state.webCovers = mergeWebCoversPreservingBlobs(snap.covers || []);
+          if (prevSel && state.userActedDuringSearchSeq === searchSeq) {
+            state.selectedCandidateIdx = state.candidates.findIndex(
+              (c) => c.url === prevSel.url && c.platform === prevSel.platform
+            );
+          } else {
+            state.selectedCandidateIdx = -1;
+          }
+          if (snap.status_text) $("searchStatus").textContent = snap.status_text;
+          if (typeof snap.progress_pct === "number") setSearchProgress(snap.progress_pct, "running");
+          renderPlatformStatuses();
+          if (state.candidates.length) {
+            state.hasSearchedMetadata = true;
+            renderCandidates();
+            renderCoverPool();
+            probeWebCovers();
+          }
+        },
+      };
+
       $("btnSearch").disabled = true;
       $("searchStatus").textContent = localCtx
         ? `正在并发检索全平台，并结合本地 ${localCtx.profile.trackCount} 首音频比对 Discogs 多版本...`
         : "正在并发检索 Discogs、Bandcamp、Spotify、YouTube Music、Apple Music、Deezer、MusicBrainz...";
+      setSearchProgress(8, "running");
       $("platformStatusBar").classList.add("hidden");
       $("searchErrors").classList.add("hidden");
       $("bestMatchBanner").classList.add("hidden");
       if ($("filteredCandidatesWrap")) $("filteredCandidatesWrap").classList.add("hidden");
+      state.candidates = [];
+      state.filteredCandidates = [];
+      state.selectedCandidateIdx = -1;
+      state.expandedCandTracks.clear();
+      renderCandidates();
       try {
-        const data = await aggregateMetadata(album, artist, state.settings, localCtx);
+        const data = await aggregateMetadata(album, artist, state.settings, searchCtx);
         if (state.searchSeq !== searchSeq) return;
+        const userAlreadyChose = state.userActedDuringSearchSeq === searchSeq;
+        const prevSel = userAlreadyChose ? state.candidates[state.selectedCandidateIdx] || null : null;
         const reconciled = reconcileSearchResultWithLocalState(
           data,
           state.localFiles,
@@ -14684,49 +15538,63 @@
         if (reconciled.droppedExtraBest) {
           rebuildWebCoversFromCandidates();
         } else {
-          state.webCovers = data.covers;
+          state.webCovers = mergeWebCoversPreservingBlobs(data.covers);
         }
-        if (reconciled.hasActiveLocal) state.referenceTracklistInfo = null;
+        if (reconciled.hasActiveLocal && !userAlreadyChose) state.referenceTracklistInfo = null;
 
+        setSearchProgress(100, "done");
         renderExtCheckMenu();
         renderPlatformStatuses();
         showSearchErrors(data.errors);
 
         renderAlbumDescMenu();
+        if (prevSel) {
+          state.selectedCandidateIdx = state.candidates.findIndex(
+            (c) => c.url === prevSel.url && c.platform === prevSel.platform
+          );
+        }
         renderCandidates();
-        updateDateResolutionInfo(null);
-        const recSources = reconciled.droppedExtraBest
-          ? chooseRecommendedSources(state.candidates, state.settings.source_priority)
-          : data.recommended_sources;
-        if (recSources.length) $("fSources").value = recSources.join("\n");
+        if (!userAlreadyChose) {
+          updateDateResolutionInfo(null);
+          const recSources = reconciled.droppedExtraBest
+            ? chooseRecommendedSources(state.candidates, state.settings.source_priority)
+            : data.recommended_sources;
+          if (recSources.length) $("fSources").value = recSources.join("\n");
+        }
 
+        const elapsedTxt = typeof data.elapsed_ms === "number" ? `（用时 ${(data.elapsed_ms / 1000).toFixed(1)}s）` : "";
         const filteredNote = state.filteredCandidates.length ? `（已自动折叠 ${state.filteredCandidates.length} 条低相关结果）` : "";
         if (state.candidates.length) {
           const bestLocal = reconciled.bestLocal;
           if (reconciled.hasActiveLocal && bestLocal && bestLocal.bestIdx >= 0) {
             const bestCand = state.candidates[bestLocal.bestIdx];
-            // Do NOT auto-overwrite final form/tracks; only annotate the best match in table & banner so user stays in full control!
-            state.selectedCandidateIdx = -1;
-            state.bestMatchModified = true;
+            if (!userAlreadyChose) {
+              state.selectedCandidateIdx = -1;
+              state.bestMatchModified = true;
+            }
             renderCandidates();
             renderBestMatchBanner(bestLocal, state.discogsProbeStats);
             renderPreImportBar();
             $("searchStatus").textContent = bestLocal.bestEval.isLowConfidence
-              ? `共找到 ${state.candidates.length} 个候选版本${filteredNote}，但所有版本与本地音频匹配度均过低（最高仅 ${bestLocal.bestEval.contentMatchRate}%），请谨慎核对后再手动选用。`
-              : `共找到 ${state.candidates.length} 个候选版本${filteredNote}，已在列表中标注最佳匹配：${bestCand.platform}（曲目内容匹配 ${bestLocal.bestEval.contentMatchRate}%），请按需点「全选用」或单字段「选」。`;
+              ? `共找到 ${state.candidates.length} 个候选版本${filteredNote}${elapsedTxt}，但所有版本与本地音频匹配度均过低（最高仅 ${bestLocal.bestEval.contentMatchRate}%），请谨慎核对后再手动选用。`
+              : `共找到 ${state.candidates.length} 个候选版本${filteredNote}${elapsedTxt}，已在列表中标注最佳匹配：${bestCand.platform}（曲目内容匹配 ${bestLocal.bestEval.contentMatchRate}%），请按需点「全选用」或单字段「选」。`;
+          } else if (userAlreadyChose) {
+            renderBestMatchBanner(null, null);
+            $("searchStatus").textContent = `全平台检索完成，共找到 ${state.candidates.length} 个候选版本${filteredNote}${elapsedTxt}（已保留你中途选用的内容）。`;
           } else {
             applyCandidate(0, data.date_resolution?.final_date);
             renderBestMatchBanner(null, null);
-            $("searchStatus").textContent = `共找到 ${state.candidates.length} 个候选版本${filteredNote}，已默认采用最优首版。`;
+            $("searchStatus").textContent = `共找到 ${state.candidates.length} 个候选版本${filteredNote}${elapsedTxt}，已默认采用最优首版。`;
           }
         } else {
           renderBestMatchBanner(null, null);
-          $("searchStatus").textContent = "未检索到候选版本，你可以粘贴直链或在步骤 ② 直接导入本地音频。";
+          $("searchStatus").textContent = `未检索到候选版本${elapsedTxt}，你可以粘贴直链或在步骤 ② 直接导入本地音频。`;
         }
         renderCoverPool();
         probeWebCovers();
       } catch (e) {
         if (state.searchSeq !== searchSeq) return;
+        hideSearchProgress();
         $("searchStatus").textContent = "检索失败：" + e.message;
         showSearchErrors([e.message]);
       } finally {
@@ -14939,8 +15807,10 @@
       if (field === "title") {
         $("fTitle").value = c.title || "";
         state.origAlbumTitle = c.title || "";
+        state.formatSourceAlbumTitle = null;
         $("btnRestoreOrigAlbumTitle").classList.add("hidden");
         autoResize($("fTitle"));
+        refreshFormatNormCard();
       } else if (field === "artists") {
         if (c.is_various_artists) {
           applyVariousArtistsState(true);
@@ -14974,6 +15844,7 @@
         }
       }
 
+      state.userActedDuringSearchSeq = state.searchSeq;
       flashUseBtn(btn);
       syncBestMatchBannerFromState();
       $("searchStatus").textContent =
@@ -15001,8 +15872,12 @@
               const linkHtml = c.url
                 ? `<a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看</a>`
                 : `<span style="color:#94a3b8;">-</span>`;
+              const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
+              const covBadge = c.cover_url
+                ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">🖼</span>`
+                : "";
               return `<tr>
-                <td><strong>${escapeHtml(c.platform)}</strong><div style="font-size:11px;color:#64748b;">${escapeHtml(c.edition_note || "")}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
+                <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}</div><div style="font-size:11px;color:#64748b;">${escapeHtml(c.edition_note || "")}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
                 <td>${escapeHtml(c.title || "-")}</td>
                 <td>${escapeHtml((c.artists || []).join(", ") || "-")}</td>
                 <td class="cand-nowrap">${escapeHtml(c.release_date || "-")}</td>
@@ -15070,6 +15945,7 @@
           $("searchStatus").textContent = `已将 ${restored.platform}（${restored.title || "未命名"}）移回主候选列表。`;
         });
       });
+      if (open) bindCoverHoverBadges(wrap);
     }
 
     function renderCandidates() {
@@ -15117,8 +15993,12 @@
         const linkCellHtml = c.url
           ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看</a><button type="button" class="field-use-btn" data-use="url" title="另起一行添加此链接到资料来源（不覆盖已有内容）">添加至参考资料</button><span class="cand-link-spacer" aria-hidden="true"></span></div>`
           : `<span style="color:#94a3b8;">-</span>`;
+        const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
+        const covBadgeHtml = c.cover_url
+          ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">🖼</span>`
+          : "";
         tr.innerHTML = `
-          <td><strong>${escapeHtml(c.platform)}</strong><div style="font-size:11px;color:#667085">${escapeHtml(c.edition_note || "")}</div>${matchRowHtml}</td>
+          <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(c.edition_note || "")}</div>${matchRowHtml}</td>
           <td>${cellWithUse(escapeHtml(c.title || "-"), "title", !!c.title)}</td>
           <td>${cellWithUse(escapeHtml((c.artists || []).join(", ") || "-"), "artists", !!(c.artists && c.artists.length))}</td>
           <td class="cand-nowrap">${cellWithUse(escapeHtml(c.release_date || "-"), "release_date", !!c.release_date, "选", "仅选用此字段", true)}</td>
@@ -15139,6 +16019,7 @@
           });
         }
         tr.querySelector("button[data-use-all]").addEventListener("click", () => {
+          state.userActedDuringSearchSeq = state.searchSeq;
           applyCandidate(idx);
           $("searchStatus").textContent = `已一键全选用 ${c.platform}（${c.title}）的全部字段。`;
         });
@@ -15192,6 +16073,7 @@
         }
       });
       bindFloatingTips(body);
+      bindCoverHoverBadges(body);
       renderFilteredCandidates();
     }
 
@@ -15204,6 +16086,7 @@
 
       $("fTitle").value = c.title || "";
       state.origAlbumTitle = c.title || "";
+      state.formatSourceAlbumTitle = null;
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       autoResize($("fTitle"));
       $("fType").value = normalizeNcmAlbumType(c.release_type);
@@ -15757,6 +16640,7 @@
       const body = $("tracksBody");
       if (!state.tracks.length) {
         body.innerHTML = `<tr><td colspan="11" class="empty-cell">暂无曲目</td></tr>`;
+        refreshFormatNormCard();
         return;
       }
       const albumLangsText = state.albumLanguages.length ? state.albumLanguages.join("/") : "未设";
@@ -15910,14 +16794,20 @@
               if (inp.value.includes("\n")) inp.value = inp.value.replace(/[\r\n]+/g, " ");
               autoResize(inp);
               t.title = inp.value;
+              t._orig_title = inp.value;
+              delete t._format_source_title;
+              refreshFormatNormCard();
             });
           }
           inp.addEventListener("change", () => {
             const k = inp.dataset.k;
             if (k === "title") {
               t.title = inp.value.replace(/[\r\n]+/g, " ").trim();
+              t._orig_title = t.title;
+              delete t._format_source_title;
               markBestMatchModified();
               renderTitleDiffSuggestBanner();
+              refreshFormatNormCard();
             }
           });
         });
@@ -16056,6 +16946,7 @@
         body.appendChild(tr);
       });
       bindFloatingTips(body);
+      refreshFormatNormCard();
     }
 
     function openTrackGenreModal(trackIdx) {
@@ -16156,8 +17047,11 @@
     }
 
     async function probeWebCovers() {
-      for (const cov of state.webCovers) {
-        if (cov.width && cov.height) continue;
+      const pending = (state.webCovers || []).filter((cov) => cov && !(cov.width && cov.height) && !cov._probing);
+      if (!pending.length) return;
+      await runWithConcurrency(pending, 3, async (cov) => {
+        if (cov.width && cov.height) return;
+        cov._probing = true;
         try {
           await fetchRemoteCoverBlob(cov);
           if (state.selectedCover && state.selectedCover.id === cov.id && !evaluateCoverResolution(cov.width, cov.height).allowed) {
@@ -16168,8 +17062,11 @@
             $("coverMetaInfo").textContent = "";
           }
           renderCoverPool();
-        } catch (_) {}
-      }
+        } catch (_) {
+        } finally {
+          cov._probing = false;
+        }
+      });
     }
 
     function renderCoverPool() {
@@ -16194,6 +17091,10 @@
         const thumbSrc = c.preview_url || c.url || "";
         const warnCls = resEval.level === "blocked" ? "cover-warn-red" : "cover-warn-amber";
         const warnMsg = resEval.message || c.warning || "";
+        const rawEdition = String(c.edition_note || "").trim();
+        const rawLabel = String(c.label || "").trim();
+        const editionText = rawEdition || (rawLabel && rawLabel !== c.source ? rawLabel : "");
+        const captionEdition = editionText && !rawLabel.includes(editionText) ? editionText : rawLabel || c.source;
         item.innerHTML = `
           <div class="cover-thumb-wrap">
             ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" />` : `<span class="sub-hint">加载中</span>`}
@@ -16201,13 +17102,14 @@
           </div>
           <div class="cover-info">
             <div class="cover-source">${escapeHtml(c.source)}</div>
+            ${editionText ? `<div class="cover-edition" title="${escapeHtml(editionText)}">${escapeHtml(editionText)}</div>` : ""}
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
           </div>`;
         item.querySelector(".zoom-btn").addEventListener("click", (e) => {
           e.stopPropagation();
           $("lightboxImg").src = c.preview_url || c.url || "";
-          $("lightboxCaption").textContent = `${c.source} · ${c.label || ""} · ${dims}`;
+          $("lightboxCaption").textContent = `${c.source} · ${captionEdition} · ${dims}`;
           $("lightboxModal").classList.remove("hidden");
         });
         if (!disallowed) {
@@ -16269,7 +17171,6 @@
     function closeArtistModal() {
       abortActiveArtistSearch();
       $("artistModal").classList.add("hidden");
-      state.artistListHovered = false;
       state.artistPrefetchPaused = false;
       scheduleUnlinkedArtistsPrefetch();
     }
@@ -16329,9 +17230,6 @@
       }
     }
 
-    $("ncmArtistResults").addEventListener("mouseenter", () => { state.artistListHovered = true; });
-    $("ncmArtistResults").addEventListener("mouseleave", () => { state.artistListHovered = false; });
-
     const ARTIST_COUNT_MORE_TIP = "该艺人总发行数较多（含大量单曲），首屏仅首尾采样以保证 2 秒内出结果；+ 表示实际数量不少于该值";
 
     function formatArtistCountTag(c) {
@@ -16349,7 +17247,7 @@
       return "暂无作品";
     }
 
-    function renderArtistSummary(data, lateSortCallback = null) {
+    function renderArtistSummary(data) {
       const el = $("ncmArtistSummary");
       const extraNotes = [];
       if (data.corrected_query) extraNotes.push(`已按网易云纠错词「${data.corrected_query}」检索`);
@@ -16359,13 +17257,7 @@
         ? `共匹配 ${data.raw_total} 位，已精选前 ${data.total} 位${extraNote}（最多 ${NCM_ARTIST_MAX_RESULTS} 位），当前第 ${data.page} / ${data.total_pages} 页（按名称相似度 → 有专辑优先 → 最早年份老优先排序）`
         : `共找到 ${data.total} 位相关艺人${extraNote}，当前第 ${data.page} / ${data.total_pages} 页（按名称相似度 → 有专辑优先 → 最早年份老优先排序）`;
       el.classList.remove("hidden");
-      if (typeof lateSortCallback === "function") {
-        el.innerHTML = `<div class="artist-summary-inline"><span>${escapeHtml(baseText)}</span><button type="button" class="btn btn-secondary btn-xs" id="btnApplyLateArtistSort">↻ 新加载完成的同名艺人排名靠前，点击重排</button></div>`;
-        const btn = $("btnApplyLateArtistSort");
-        if (btn) btn.addEventListener("click", lateSortCallback);
-      } else {
-        el.textContent = baseText;
-      }
+      el.textContent = baseText;
     }
 
     function updateArtistRowInPlace(artistId, c) {
@@ -16427,7 +17319,6 @@
       state.artistPickerTarget = target;
       state.artistSearchPage = 1;
       state.artistSearchTotalPages = 1;
-      state.artistListHovered = false;
       const isTrack = target.type === "add-track" || target.type === "edit-track";
       $("artistModalTitle").textContent = isTrack ? "检索并添加单曲艺人（关联网易云 ID）" : "检索并添加专辑艺人（关联网易云 ID）";
       $("ncmArtistQuery").value = initialQuery || "";
@@ -16544,7 +17435,7 @@
 
         const stage2Promise = runStage2Refine(data.items);
 
-        // If 1-2 giant artists exceeded the 1.6s soft budget, finalize them smoothly without misclick jumps
+        // If 1-2 giant artists exceeded the 1.6s soft budget, automatically rerank once they finish loading
         if (data.pendingPromise) {
           const prevOrderIds = data.items.map((x) => x.id).join(",");
           data.pendingPromise.then((sortedAll) => {
@@ -16553,17 +17444,9 @@
             const nextOrderIds = finalItems.map((x) => x.id).join(",");
             finalItems.forEach((c) => updateArtistRowInPlace(c.id, c));
             if (nextOrderIds !== prevOrderIds) {
-              const applyLateOrder = () => {
-                if (myToken !== state.artistSearchToken) return;
-                renderArtistResultList(finalItems, q);
-                renderArtistSummary(data);
-                runStage2Refine(finalItems).catch(() => {});
-              };
-              if (!state.artistListHovered) {
-                applyLateOrder();
-              } else {
-                renderArtistSummary(data, applyLateOrder);
-              }
+              renderArtistResultList(finalItems, q);
+              renderArtistSummary(data);
+              runStage2Refine(finalItems).catch(() => {});
             } else {
               runStage2Refine(finalItems).catch(() => {});
             }
@@ -17301,7 +18184,7 @@
     $("btnCloseMini").addEventListener("click", () => $("miniProgress").classList.add("hidden"));
     $("btnCloseWorkbench").addEventListener("click", () => $("wbOverlay").classList.add("hidden"));
     $("btnResetAllWorkbench").addEventListener("click", () => {
-      if (!confirm("确定清空整个工作台的所有检索结果、定稿信息、本地音频与封面吗？（不会影响已保存的设置与艺人记忆库）")) {
+      if (!confirm("确定清空整个工作台的所有检索结果、定稿信息、本地音频与封面吗？（不会影响已保存的设置与记忆库）")) {
         return;
       }
       // Step 1: search & candidates
@@ -17309,6 +18192,8 @@
       $("searchArtist").value = "";
       $("directReleaseUrl").value = "";
       $("searchStatus").textContent = "";
+      hideSearchProgress();
+      hideCoverFloatPreview();
       $("platformStatusBar").classList.add("hidden");
       $("platformStatusBar").innerHTML = "";
       $("searchErrors").classList.add("hidden");
@@ -17332,7 +18217,9 @@
       // Step 1: final metadata (restore default language & genre from settings)
       $("fTitle").value = "";
       state.origAlbumTitle = null;
+      state.formatSourceAlbumTitle = null;
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
+      $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
       autoResize($("fTitle"));
       $("fType").value = "专辑";
       $("fCompany").value = "";
@@ -17409,42 +18296,92 @@
 
     function formatAlbumTitleNow(mode) {
       const cur = $("fTitle").value.replace(/[\r\n]+/g, " ").trim();
-      if (!cur) return;
+      if (!cur) return false;
       if (state.origAlbumTitle === null) state.origAlbumTitle = cur;
-      $("fTitle").value = formatTrackTitle(state.origAlbumTitle, mode, buildUpperWordOpts(state.settings));
+      const base = state.formatSourceAlbumTitle !== null ? state.formatSourceAlbumTitle : state.origAlbumTitle;
+      $("fTitle").value = formatTrackTitle(base, mode, buildUpperWordOpts(state.settings));
       autoResize($("fTitle"));
       $("btnRestoreOrigAlbumTitle").classList.remove("hidden");
+      refreshFormatNormCard();
+      return true;
+    }
+
+    function formatTracksNow(mode) {
+      if (!state.tracks.length) return false;
+      const upperOpts = buildUpperWordOpts(state.settings);
+      state.tracks.forEach((t) => {
+        if (typeof t._orig_title !== "string") t._orig_title = t.title || "";
+        const base = typeof t._format_source_title === "string" ? t._format_source_title : t._orig_title;
+        t.title = formatTrackTitle(base, mode, upperOpts);
+      });
+      $("btnRestoreOrigTitles").classList.remove("hidden");
+      return true;
+    }
+
+    function formatUnlinkedArtistsNow(mode) {
+      const refs = collectUnlinkedArtistRefs();
+      if (!refs.length) return false;
+      const upperOpts = buildUpperWordOpts(state.settings);
+      refs.forEach(({ obj }) => {
+        if (typeof obj._orig_name !== "string") obj._orig_name = obj.name || "";
+        const base = typeof obj._format_source_name === "string" ? obj._format_source_name : obj._orig_name;
+        obj.name = formatTrackTitle(base, mode, upperOpts);
+      });
+      $("btnRestoreOrigUnlinkedArtists").classList.remove("hidden");
+      return true;
     }
 
     $("fTitle").addEventListener("input", () => {
       if ($("fTitle").value.includes("\n")) $("fTitle").value = $("fTitle").value.replace(/[\r\n]+/g, " ");
       state.origAlbumTitle = $("fTitle").value;
+      state.formatSourceAlbumTitle = null;
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       autoResize($("fTitle"));
       markBestMatchModified();
+      refreshFormatNormCard();
     });
     $("fType").addEventListener("change", () => markBestMatchModified());
     $("fCompany").addEventListener("input", () => markBestMatchModified());
-    $("btnAlbumTitleFmtMenu").addEventListener("click", (e) => {
-      e.stopPropagation();
-      $("albumTitleFmtMenu").classList.toggle("hidden");
+    $("btnFormatAlbumTitle").addEventListener("click", () => {
+      const mode = $("trackTitleFormatSelect").value || "title_all";
+      if (!formatAlbumTitleNow(mode)) { alert("当前专辑名为空"); return; }
+      markBestMatchModified();
     });
-    $("albumTitleFmtMenu").querySelectorAll("button[data-mode]").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        formatAlbumTitleNow(btn.dataset.mode);
-        markBestMatchModified();
-        $("albumTitleFmtMenu").classList.add("hidden");
-      });
-    });
-    $("btnRestoreOrigAlbumTitle").addEventListener("click", (e) => {
-      e.stopPropagation();
+    $("btnRestoreOrigAlbumTitle").addEventListener("click", () => {
       if (typeof state.origAlbumTitle === "string") {
         $("fTitle").value = state.origAlbumTitle;
         autoResize($("fTitle"));
       }
+      state.formatSourceAlbumTitle = null;
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
-      $("albumTitleFmtMenu").classList.add("hidden");
+      refreshFormatNormCard();
+    });
+    $("btnFormatUnlinkedArtists").addEventListener("click", () => {
+      const mode = $("trackTitleFormatSelect").value || "title_all";
+      if (!formatUnlinkedArtistsNow(mode)) { alert("当前没有未关联艺人"); return; }
+      markBestMatchModified();
+      renderAlbumArtists();
+      renderTracks();
+    });
+    $("btnRestoreOrigUnlinkedArtists").addEventListener("click", () => {
+      collectUnlinkedArtistRefs().forEach(({ obj }) => {
+        if (typeof obj._orig_name === "string") obj.name = obj._orig_name;
+        delete obj._format_source_name;
+      });
+      $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
+      renderAlbumArtists();
+      renderTracks();
+    });
+    $("btnFormatAllTitles").addEventListener("click", () => {
+      const mode = $("trackTitleFormatSelect").value || "title_all";
+      const didAlb = formatAlbumTitleNow(mode);
+      const didTrk = formatTracksNow(mode);
+      const didArt = formatUnlinkedArtistsNow(mode);
+      if (!didAlb && !didTrk && !didArt) { alert("当前专辑名、曲目列表与未关联艺人均为空"); return; }
+      markBestMatchModified();
+      if (didArt) renderAlbumArtists();
+      if (didTrk || didArt) renderTracks();
+      else refreshFormatNormCard();
     });
     $("btnSetNoLabel").addEventListener("click", () => {
       $("fCompany").value = "No Label";
@@ -17501,6 +18438,27 @@
       credHelpBtnEl.addEventListener("mouseleave", hideFloatingTip);
       credHelpBtnEl.addEventListener("focus", showCredHelp);
       credHelpBtnEl.addEventListener("blur", hideFloatingTip);
+    }
+
+    const FORMAT_HELP_TIP_HTML = [
+      `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">✨ 格式规范化规则说明</div>`,
+      `<div style="margin-bottom:4px;"><strong>① Discogs 规范：</strong>所有英文单词首字母大写，同时按规则与词表保留全大写缩写。</div>`,
+      `<div style="margin-bottom:4px;"><strong>② RYM 规范：</strong>句首、句尾及实词首字母大写，常见冠词/短介词/连词（如 the、of、in、and）保持小写，同时保留全大写缩写。</div>`,
+      `<div style="margin-bottom:4px;"><strong>③ 全部小写 / ④ 全部大写：</strong>整段统一转为全小写或全大写。</div>`,
+      `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>下方词表（含内置默认词表）用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写（如 ABBA、EP、OST）。</div>`,
+      `<div style="color:#cbd5e1;"><strong>生效说明：</strong>此项仅决定「格式规范化」版块下拉框的默认选中项，以及无参考曲目时清洗本地文件名的规则；选用在线参考资料时默认保留平台原始大小写，按需手动点击规范化按钮应用。</div>`,
+    ].join("");
+    const formatHelpBtnEl = $("formatHelpInfoBtn");
+    if (formatHelpBtnEl) {
+      const showFormatHelp = () => showFloatingTipFor(formatHelpBtnEl, FORMAT_HELP_TIP_HTML, { wide: true });
+      formatHelpBtnEl.addEventListener("mouseenter", showFormatHelp);
+      formatHelpBtnEl.addEventListener("mouseleave", hideFloatingTip);
+      formatHelpBtnEl.addEventListener("focus", showFormatHelp);
+      formatHelpBtnEl.addEventListener("blur", hideFloatingTip);
+    }
+    const wbOverlayScrollEl = $("wbOverlay");
+    if (wbOverlayScrollEl) {
+      wbOverlayScrollEl.addEventListener("scroll", () => { hideFloatingTip(); hideCoverFloatPreview(); }, { passive: true });
     }
     const settingsScrollEl = $("settingsModal") && $("settingsModal").querySelector(".modal-content");
     if (settingsScrollEl) settingsScrollEl.addEventListener("scroll", hideFloatingTip, { passive: true });
@@ -17643,7 +18601,6 @@
         $("albumLangPopover").classList.add("hidden");
         state.albumLangChineseOpen = false;
       }
-      if (!$("albumTitleLabelRow").contains(e.target)) $("albumTitleFmtMenu").classList.add("hidden");
       if (!$("subtitlePresetWrap").contains(e.target)) $("subtitlePresetMenu").classList.add("hidden");
       if (!$("extCheckWrap").contains(e.target)) $("extCheckMenu").classList.add("hidden");
       if (!$("otherRefWrap").contains(e.target)) $("otherRefMenu").classList.add("hidden");
@@ -17871,19 +18828,15 @@
     })();
 
     $("btnApplyTitleFormat").addEventListener("click", () => {
-      if (!state.tracks.length) { alert("当前曲目列表为空"); return; }
       const mode = $("trackTitleFormatSelect").value || "title_all";
-      state.tracks.forEach((t) => {
-        if (typeof t._orig_title !== "string") t._orig_title = t.title || "";
-        t.title = formatTrackTitle(t._orig_title, mode, buildUpperWordOpts(state.settings));
-      });
-      $("btnRestoreOrigTitles").classList.remove("hidden");
+      if (!formatTracksNow(mode)) { alert("当前曲目列表为空"); return; }
       markBestMatchModified();
       renderTracks();
     });
     $("btnRestoreOrigTitles").addEventListener("click", () => {
       state.tracks.forEach((t) => {
         if (typeof t._orig_title === "string") t.title = t._orig_title;
+        delete t._format_source_title;
       });
       $("btnRestoreOrigTitles").classList.add("hidden");
       renderTracks();
@@ -17989,7 +18942,9 @@
       }
       $("fTitle").value = "";
       state.origAlbumTitle = null;
+      state.formatSourceAlbumTitle = null;
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
+      $("btnRestoreOrigUnlinkedArtists").classList.add("hidden");
       autoResize($("fTitle"));
       $("fType").value = "专辑";
       $("fCompany").value = "";
