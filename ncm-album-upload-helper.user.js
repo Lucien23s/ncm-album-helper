@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.72
+// @version      2.0.73
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.72";
+  const SCRIPT_VERSION = "2.0.73";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.72" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.73" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5143,6 +5143,27 @@
     return `${width}×${height}`;
   }
 
+  function computeCoverFloatSidePos(anchorRect, boxWidth, boxHeight, vw, vh, preferredMaxWidth = 560) {
+    const gap = 12;
+    const margin = 14;
+    const availRight = Math.max(0, vw - anchorRect.right - gap - margin);
+    const availLeft = Math.max(0, anchorRect.left - gap - margin);
+    const placeRight = availRight >= preferredMaxWidth || availRight >= availLeft;
+    const availSide = placeRight ? availRight : availLeft;
+    const maxBoxW = Math.max(220, Math.min(preferredMaxWidth, Math.floor(availSide)));
+    const effW = Math.min(boxWidth || maxBoxW, maxBoxW);
+    let left = placeRight ? anchorRect.right + gap : anchorRect.left - gap - effW;
+    left = Math.max(margin, Math.min(vw - effW - margin, left));
+    let top = anchorRect.top + anchorRect.height / 2 - boxHeight / 2;
+    top = Math.max(margin, Math.min(vh - boxHeight - margin, top));
+    return {
+      side: placeRight ? "right" : "left",
+      left: Math.round(left),
+      top: Math.round(top),
+      maxWidth: maxBoxW,
+    };
+  }
+
   function getErrorRetryButtonConfig(platformStatuses) {
     const failed = (platformStatuses || [])
       .filter((x) => x && x.state === "error" && x.platform)
@@ -5610,7 +5631,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.72",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.73",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -13119,6 +13140,7 @@
       box-shadow: 0 22px 60px rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.35);
       pointer-events: none;
     }
+    .cover-float-preview.is-anchored { transform: none; }
     .cover-float-img-box {
       min-width: 240px; min-height: 240px;
       max-width: min(540px, calc(100vw - 52px));
@@ -13126,10 +13148,17 @@
       border-radius: 6px; background: #1e293b;
       display: flex; align-items: center; justify-content: center; overflow: hidden;
     }
+    .cover-float-preview.is-anchored .cover-float-img-box {
+      min-width: 200px; min-height: 200px;
+      max-width: 100%;
+    }
     .cover-float-img-box img {
       max-width: min(540px, calc(100vw - 52px));
       max-height: min(540px, calc(100vh - 96px));
       width: auto; height: auto; object-fit: contain; display: block;
+    }
+    .cover-float-preview.is-anchored .cover-float-img-box img {
+      max-width: 100%;
     }
     .cover-float-cap {
       margin-top: 6px; font-size: 11.5px; line-height: 1.4; color: #cbd5e1; word-break: break-word;
@@ -13521,7 +13550,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.72</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.73</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13849,10 +13878,12 @@
 
             <!-- Step 5 -->
             <section class="card">
-              <div class="card-header">
-                <h2>⑤ 一键填入当前上传页（会停在“提交审核”前由你确认）</h2>
+              <div class="card-header" style="margin-bottom:6px;">
+                <h2>⑤ 一键填入当前上传页</h2>
                 <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
               </div>
+              <div class="sub-hint" style="margin-top:0;margin-bottom:10px;">自动填写的过程中请勿操作鼠标和键盘，填写完毕后会提示并停在提交审核前由你确认</div>
+              <div class="log-box-label">填写进度</div>
               <div class="progress-wrap"><div id="progressBar" class="progress-bar" style="width:0%"></div></div>
               <div class="log-box-label">工作日志</div>
               <pre id="uploadLogs" class="log-box">就绪。点击上方按钮后将收起工作台，直接在当前日常浏览器页面完成填表与歌曲上传，并停在“提交审核”前。</pre>
@@ -14227,21 +14258,49 @@
       const box = $("wbCoverFloatPreview");
       if (box) {
         box.classList.add("hidden");
+        box.classList.remove("is-anchored");
+        box.style.left = "";
+        box.style.top = "";
+        box.style.maxWidth = "";
         box.innerHTML = "";
       }
     }
 
-    function showCoverFloatPreview(_anchorEl, coverUrl, coverLabel, opts = {}) {
+    function showCoverFloatPreview(anchorEl, coverUrl, coverLabel, opts = {}) {
       const box = $("wbCoverFloatPreview");
       const coverObj = (opts && opts.coverObj) || null;
       const initialSrc = (coverObj && (coverObj.preview_url || coverObj.url)) || coverUrl || "";
       if (!box || !initialSrc) return;
       const myHover = ++coverFloatHoverToken;
       coverFloatSource = (opts && opts.source) || "candidate";
+      const anchorMode = (opts && opts.anchorMode) || "center";
       const cached =
         coverObj ||
         (coverUrl && (state.webCovers || []).find((wc) => wc && wc.url === coverUrl)) ||
         null;
+      const positionBox = () => {
+        if (myHover !== coverFloatHoverToken) return;
+        if (anchorMode === "side" && anchorEl) {
+          const vw = uiWin.innerWidth || window.innerWidth || 1280;
+          const vh = uiWin.innerHeight || window.innerHeight || 800;
+          const aRect = anchorEl.getBoundingClientRect();
+          const initPos = computeCoverFloatSidePos(aRect, 560, 560, vw, vh);
+          box.classList.add("is-anchored");
+          box.style.maxWidth = `${initPos.maxWidth}px`;
+          const bRect = box.getBoundingClientRect();
+          const bW = bRect.width || Math.min(360, initPos.maxWidth);
+          const bH = bRect.height || 300;
+          const finalPos = computeCoverFloatSidePos(aRect, bW, bH, vw, vh);
+          box.style.maxWidth = `${finalPos.maxWidth}px`;
+          box.style.left = `${finalPos.left}px`;
+          box.style.top = `${finalPos.top}px`;
+        } else {
+          box.classList.remove("is-anchored");
+          box.style.left = "";
+          box.style.top = "";
+          box.style.maxWidth = "";
+        }
+      };
       const renderPopup = (src, dimsText) => {
         if (myHover !== coverFloatHoverToken) return;
         const cap = [coverLabel || "专辑封面", dimsText || ""].filter(Boolean).join(" · ");
@@ -14251,6 +14310,11 @@
           </div>
           <div class="cover-float-cap">${escapeHtml(cap)}</div>`;
         box.classList.remove("hidden");
+        positionBox();
+        const imgEl = box.querySelector("img");
+        if (imgEl && anchorMode === "side") {
+          imgEl.addEventListener("load", positionBox, { once: true });
+        }
       };
       const hasKnownDims = Boolean(cached && cached.width && cached.height);
       const canFetchRemote = Boolean((cached && cached.url) || (!coverObj && coverUrl && /^https?:\/\//i.test(coverUrl)));
@@ -17303,7 +17367,7 @@
         const hoverLabel = [c.source, editionText].filter(Boolean).join(" · ") || "专辑封面";
         item.innerHTML = `
           <div class="cover-thumb-wrap">
-            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-pill" tabindex="0" aria-label="悬浮查看原图">原图</span>` : `<span class="sub-hint">加载中</span>`}
+            ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-pill" tabindex="0" aria-label="悬浮查看大图">查看大图</span>` : `<span class="sub-hint">加载中</span>`}
           </div>
           <div class="cover-info">
             <div class="cover-source">${escapeHtml(c.source)}</div>
@@ -17311,9 +17375,15 @@
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
           </div>`;
+        const thumbWrap = item.querySelector(".cover-thumb-wrap");
         const hoverPill = item.querySelector(".cover-hover-pill");
         if (hoverPill && thumbSrc) {
-          const openPreview = () => showCoverFloatPreview(hoverPill, c.url || "", hoverLabel, { coverObj: c, source: "pool" });
+          const openPreview = () =>
+            showCoverFloatPreview(thumbWrap || hoverPill, c.url || "", hoverLabel, {
+              coverObj: c,
+              source: "pool",
+              anchorMode: "side",
+            });
           hoverPill.addEventListener("mouseenter", openPreview);
           hoverPill.addEventListener("mouseleave", hideCoverFloatPreview);
           hoverPill.addEventListener("focus", openPreview);
@@ -18650,7 +18720,7 @@
       `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">📖 资料检索与直链解析说明</div>`,
       `<div style="margin-bottom:5px;"><strong>支持平台：</strong>Discogs、Bandcamp、Spotify、YouTube Music、Apple Music、Deezer、MusicBrainz。</div>`,
       `<div style="margin-bottom:5px;"><strong>关键词检索：</strong>输入专辑名（搭配艺人名更精准）即可并发搜索；其中 <strong>Discogs</strong> 与 <strong>Spotify</strong> 需先在右上角「⚙️ 设置与记忆库」中配置访问凭据才支持关键词搜索。</div>`,
-      `<div style="margin-bottom:5px;"><strong>未命中直链解析：</strong>若检索资料时未出现想要的结果，点上方「去未命中平台核对」→ 选取平台打开搜索页 → 找到目标专辑并复制专辑页链接 → 粘贴进直链框点击「解析专辑直链」。</div>`,
+      `<div style="margin-bottom:5px;"><strong>直链解析：</strong>若检索资料时未出现想要的结果（未命中），可通过点击上方「去未命中平台核对」→ 选取平台打开搜索页 → 找到目标专辑并复制专辑页链接 → 粘贴进直链框点击「解析专辑直链」进行资料补充。</div>`,
       `<div style="color:#cbd5e1;"><strong>提示：</strong>「去其他参考平台核对」中的站点（如 RateYourMusic）仅作人工核对参考，不支持直链解析。</div>`,
     ].join("");
     const searchHelpBtnEl = $("searchHelpInfoBtn");
