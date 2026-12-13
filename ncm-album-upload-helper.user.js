@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.73
+// @version      2.0.74
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.73";
+  const SCRIPT_VERSION = "2.0.74";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -1080,7 +1080,10 @@
       const pa = pMap[a.platform] ?? 99;
       const pb = pMap[b.platform] ?? 99;
       if (pa !== pb) return pa - pb;
-      return (a.is_first_release ? 0 : 1) - (b.is_first_release ? 0 : 1);
+      const fa = a.is_first_release ? 0 : 1;
+      const fb = b.is_first_release ? 0 : 1;
+      if (fa !== fb) return fa - fb;
+      return getCandidateLabelTrustRank(b) - getCandidateLabelTrustRank(a);
     });
   }
 
@@ -1828,6 +1831,306 @@
       return { valid: false, error: `发行时间 “${s}” 的日期 ${m[3]} 不合法（${reason}）。` };
     }
     return { valid: true, year, month, day, normalized: s };
+  }
+
+  const LABEL_SOURCE_TIER = {
+    Discogs: 1,
+    MusicBrainz: 2,
+    "Apple Music": 3,
+    Spotify: 3,
+    Deezer: 3,
+    "YouTube Music": 4,
+    Bandcamp: 5,
+  };
+
+  function splitBandcampArtistCredits(rawArtist) {
+    const s = String(rawArtist || "").trim();
+    if (!s) return [];
+    const parts = s
+      .split(/\s+(?:&|and|with|vs\.?|feat\.?|ft\.?|featuring|x|×|\+)\s+|\s*[,\/、]\s*|\s*&\s*/i)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    return parts.length ? parts : [s];
+  }
+
+  function bandcampCreditMatchesArtist(creditRaw, targetRaw) {
+    const a = normSearchText(creditRaw);
+    const b = normSearchText(targetRaw);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const ca = a.replace(/\s+/g, "");
+    const cb = b.replace(/\s+/g, "");
+    if (!ca || !cb) return false;
+    if (ca === cb) return true;
+    const minLen = Math.min(ca.length, cb.length);
+    if (minLen >= 4 && (ca.includes(cb) || cb.includes(ca))) return true;
+    return false;
+  }
+
+  function classifyBandcampAccount(discography, albumArtistName, bandName) {
+    const items = (discography || [])
+      .slice(0, 20)
+      .map((d) => String((d && (d.artist_name || d.artist)) || "").trim())
+      .filter(Boolean);
+    if (!items.length) {
+      if (bandName && albumArtistName && bandcampCreditMatchesArtist(bandName, albumArtistName)) {
+        return { kind: "artist_personal", trusted: false, reason: "账号名与艺人名一致（个人主页，非厂牌）" };
+      }
+      return { kind: "unknown", trusted: false, reason: "无法确认账号类型" };
+    }
+
+    const parsed = items.map((raw) => ({ raw, credits: splitBandcampArtistCredits(raw) }));
+    const creditFreq = new Map();
+    const keyToRep = new Map();
+    for (const entry of parsed) {
+      const seen = new Set();
+      for (const cr of entry.credits) {
+        const key = normSearchText(cr).replace(/\s+/g, "");
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        creditFreq.set(key, (creditFreq.get(key) || 0) + 1);
+        if (!keyToRep.has(key)) keyToRep.set(key, cr);
+      }
+    }
+    let dominantRaw = "";
+    let dominantCount = 0;
+    for (const [k, cnt] of creditFreq.entries()) {
+      if (cnt > dominantCount) {
+        dominantCount = cnt;
+        dominantRaw = keyToRep.get(k) || "";
+      }
+    }
+    const involvesArtist = (entry, target) => {
+      if (!target) return false;
+      return (
+        entry.credits.some((cr) => bandcampCreditMatchesArtist(cr, target)) ||
+        bandcampCreditMatchesArtist(entry.raw, target)
+      );
+    };
+    const albumPart = albumArtistName ? parsed.filter((e) => involvesArtist(e, albumArtistName)).length : 0;
+    const domPart = dominantRaw ? parsed.filter((e) => involvesArtist(e, dominantRaw)).length : 0;
+    const ownerRef = albumPart >= domPart ? albumArtistName : dominantRaw;
+    const ownerCount = Math.max(albumPart, domPart);
+    const ownerRatio = ownerCount / parsed.length;
+
+    // Releases that contain ownerRef (including collaborations like "A with B" / "A & B") count as SAME artist,
+    // NOT independent third-party artists.
+    const independentArtists = new Set();
+    for (const entry of parsed) {
+      if (!involvesArtist(entry, ownerRef)) {
+        const key = normSearchText(entry.raw).replace(/\s+/g, "") || entry.raw.toLowerCase();
+        independentArtists.add(key);
+      }
+    }
+
+    if (independentArtists.size >= 2 && ownerRatio < 0.6) {
+      return {
+        kind: "label",
+        trusted: true,
+        independentArtistCount: independentArtists.size,
+        ownerRatio: Math.round(ownerRatio * 100) / 100,
+        reason: "Bandcamp 厂牌主页（含多位独立艺人作品）",
+      };
+    }
+    return {
+      kind: "artist_personal",
+      trusted: false,
+      independentArtistCount: independentArtists.size,
+      ownerRatio: Math.round(ownerRatio * 100) / 100,
+      reason: "疑为艺人个人主页（主页主要为同一艺人及其合作作品，账号名非真实厂牌）",
+    };
+  }
+
+  function getCandidateLabelTrustRank(c) {
+    if (!c) return 0;
+    const raw = String(c.normalized_label || c.label || "").trim();
+    if (!raw) return 0;
+    if (c.platform === "Bandcamp") {
+      if (c._label_trust === "verified") return 3;
+      if (c._label_trust === "high") return 2;
+      if (c._label_trust === "low") return 0;
+      return 1;
+    }
+    return raw.toLowerCase() === "no label" ? 1 : 2;
+  }
+
+  function annotateCandidatesLabelTrust(candidates) {
+    const list = candidates || [];
+    const nonBcLabels = [];
+    for (const c of list) {
+      if (!c || c.platform === "Bandcamp") continue;
+      const lbl = String(c.normalized_label || c.label || "").trim();
+      if (!lbl || lbl.toLowerCase() === "no label") continue;
+      const norm = normSearchText(lbl);
+      if (!norm) continue;
+      nonBcLabels.push({ platform: c.platform, label: lbl, norm, compact: norm.replace(/\s+/g, "") });
+    }
+
+    for (const c of list) {
+      if (!c || c.platform !== "Bandcamp") continue;
+      const lbl = String(c.normalized_label || c.label || "").trim();
+      const normLbl = normSearchText(lbl);
+      const compactLbl = normLbl.replace(/\s+/g, "");
+      if (!normLbl) {
+        c._label_trust = "low";
+        c._label_trust_reason = "无发行公司信息";
+        continue;
+      }
+      const matchedNonBc = nonBcLabels.find(
+        (nb) =>
+          nb.norm === normLbl ||
+          (Math.min(nb.compact.length, compactLbl.length) >= 4 &&
+            (nb.compact.includes(compactLbl) || compactLbl.includes(nb.compact)))
+      );
+      if (matchedNonBc) {
+        c._label_trust = "verified";
+        c._label_trust_reason = `已由 ${matchedNonBc.platform} 交叉证实为真实厂牌`;
+        continue;
+      }
+      if (c._bc_has_explicit_label) {
+        c._label_trust = "high";
+        c._label_trust_reason = "Bandcamp 显式厂牌字段";
+        continue;
+      }
+      if (c._bc_account_kind === "label") {
+        c._label_trust = "high";
+        c._label_trust_reason = c._bc_account_reason || "Bandcamp 厂牌主页（含多位独立艺人作品）";
+        continue;
+      }
+      if (c._bc_account_kind === "artist_personal") {
+        c._label_trust = "low";
+        c._label_trust_reason = c._bc_account_reason || "疑为艺人个人账号名，非真实厂牌（低可信）";
+        continue;
+      }
+      if (nonBcLabels.length) {
+        c._label_trust = "low";
+        c._label_trust_reason = `与 ${nonBcLabels[0].platform} 厂牌（${nonBcLabels[0].label}）不一致，疑为发布页账号名（低可信）`;
+      } else {
+        c._label_trust = "medium";
+        c._label_trust_reason = "仅 Bandcamp 发布页账号名（未验证）";
+      }
+    }
+    return list;
+  }
+
+  function resolveAlbumLabel(primary, allCandidates, priorityList = DEFAULT_SOURCE_PRIORITY) {
+    if (!primary) return { final_label: "", source: "", upgraded: false, lowTrust: false, note: "" };
+    const list = allCandidates || [primary];
+    const pMap = getSourcePriorityMap(priorityList);
+    const primRaw = String(primary.normalized_label || primary.label || "").trim();
+    const primIsNoLabel = primRaw.toLowerCase() === "no label";
+
+    const nonBcCandidates = list
+      .filter((c) => c && c.platform !== "Bandcamp")
+      .map((c) => {
+        const lbl = String(c.normalized_label || c.label || "").trim();
+        return { c, lbl, isNoLabel: lbl.toLowerCase() === "no label" };
+      })
+      .filter((x) => !!x.lbl);
+
+    const pickBestNonBc = (allowNoLabel = false) => {
+      const pool = allowNoLabel ? nonBcCandidates : nonBcCandidates.filter((x) => !x.isNoLabel);
+      if (!pool.length) return null;
+      pool.sort((a, b) => {
+        const ta = LABEL_SOURCE_TIER[a.c.platform] ?? 9;
+        const tb = LABEL_SOURCE_TIER[b.c.platform] ?? 9;
+        if (ta !== tb) return ta - tb;
+        return (pMap[a.c.platform] ?? 99) - (pMap[b.c.platform] ?? 99);
+      });
+      return pool[0];
+    };
+
+    if (primary.platform !== "Bandcamp") {
+      if (primRaw) {
+        return { final_label: primRaw, source: primary.platform, upgraded: false, lowTrust: false, note: "" };
+      }
+      const bestOther = pickBestNonBc(true);
+      if (bestOther) {
+        return {
+          final_label: bestOther.lbl,
+          source: bestOther.c.platform,
+          upgraded: true,
+          lowTrust: false,
+          note: `${primary.platform} 未提供发行公司，已自动补全 ${bestOther.c.platform} 的「${bestOther.lbl}」`,
+        };
+      }
+      const bestBc = list.find(
+        (c) =>
+          c &&
+          c.platform === "Bandcamp" &&
+          (c._label_trust === "verified" || c._label_trust === "high") &&
+          String(c.normalized_label || c.label || "").trim()
+      );
+      if (bestBc) {
+        const lbl = String(bestBc.normalized_label || bestBc.label || "").trim();
+        return {
+          final_label: lbl,
+          source: "Bandcamp",
+          upgraded: true,
+          lowTrust: false,
+          note: `${primary.platform} 未提供发行公司，已补全 Bandcamp 厂牌账号的「${lbl}」`,
+        };
+      }
+      return { final_label: "", source: primary.platform, upgraded: false, lowTrust: false, note: "" };
+    }
+
+    // Primary is Bandcamp: non-Bandcamp platforms always have higher label priority than Bandcamp
+    const bestNonBcReal = pickBestNonBc(false);
+    if (bestNonBcReal) {
+      const sameAsPrim = primRaw && normSearchText(primRaw) === normSearchText(bestNonBcReal.lbl);
+      return {
+        final_label: bestNonBcReal.lbl,
+        source: bestNonBcReal.c.platform,
+        upgraded: !sameAsPrim,
+        lowTrust: false,
+        note: sameAsPrim
+          ? ""
+          : `Bandcamp 发行公司常取发布页账号名，已优先采用 ${bestNonBcReal.c.platform} 的「${bestNonBcReal.lbl}」`,
+      };
+    }
+
+    const discogsNoLabel = nonBcCandidates.find((x) => x.c.platform === "Discogs" && x.isNoLabel);
+    if (discogsNoLabel && primary._label_trust === "low") {
+      return {
+        final_label: "No Label",
+        source: "Discogs",
+        upgraded: true,
+        lowTrust: false,
+        note: "Bandcamp 疑为艺人个人主页，已优先采用 Discogs 的「No Label」",
+      };
+    }
+
+    if (primary._label_trust === "low") {
+      const betterBc = list.find(
+        (c) =>
+          c &&
+          c !== primary &&
+          c.platform === "Bandcamp" &&
+          (c._label_trust === "verified" || c._label_trust === "high") &&
+          String(c.normalized_label || c.label || "").trim()
+      );
+      if (betterBc) {
+        const lbl = String(betterBc.normalized_label || betterBc.label || "").trim();
+        return {
+          final_label: lbl,
+          source: "Bandcamp",
+          upgraded: true,
+          lowTrust: false,
+          note: `当前版本疑为艺人个人号，已优先采用同专辑 Bandcamp 厂牌主页的「${lbl}」`,
+        };
+      }
+    }
+
+    if (primRaw && !primIsNoLabel && primary._label_trust === "low") {
+      return {
+        final_label: primRaw,
+        source: "Bandcamp",
+        upgraded: false,
+        lowTrust: true,
+        note: `当前仅 Bandcamp 有发行公司且「${primRaw}」疑为艺人个人账号名（低可信），建议核实后修改或点右上「No Label」`,
+      };
+    }
+    return { final_label: primRaw, source: "Bandcamp", upgraded: false, lowTrust: false, note: "" };
   }
 
   function resolveReleaseDate(primary, allCandidates, priorityList) {
@@ -2822,7 +3125,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.73" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.74" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -3384,7 +3687,14 @@
     const isVA = artists.some((a) => /^(various|various artists)$/i.test(a));
     if (isVA) artists = ["Various Artists"];
 
-    const label = String((data.band && data.band.name) || "").trim();
+    const explicitLabel = String(data.label || "").trim();
+    const bandName = String((data.band && data.band.name) || "").trim();
+    const label = explicitLabel || bandName;
+    const bcAccountKind = explicitLabel
+      ? "explicit_label"
+      : bandName && artistName && bandcampCreditMatchesArtist(bandName, artistName)
+      ? "artist_personal"
+      : "unknown";
     const relDate = parseBandcampDate(data.release_date || data.publish_date || "");
     const description = [String(data.about || "").trim(), String(data.credits || "").trim()]
       .filter(Boolean)
@@ -3433,13 +3743,67 @@
         raw_type: rawType,
         is_various_artists: isVA,
         is_first_release: false,
-        edition_note: buildBandcampEditionNote(artistName, label, relDate),
+        edition_note: buildBandcampEditionNote(artistName, bandName || label, relDate),
         description,
         tracks,
         cover_url: coverUrl,
+        _bc_band_id: String(bandId || ""),
+        _bc_band_name: bandName,
+        _bc_has_explicit_label: !!explicitLabel,
+        _bc_account_kind: bcAccountKind,
+        _bc_account_reason: bcAccountKind === "artist_personal" ? "账号名与艺人名一致（个人主页，非厂牌）" : "",
       },
       null,
     ];
+  }
+
+  const bcBandDetailsCache = new Map();
+  async function fetchBandcampBandDetails(bandId) {
+    const key = String(bandId || "").trim();
+    if (!key) return null;
+    if (bcBandDetailsCache.has(key)) return bcBandDetailsCache.get(key);
+    try {
+      const resp = await gmRequest(
+        `https://bandcamp.com/api/mobile/24/band_details?band_id=${encodeURIComponent(key)}`,
+        { headers: { Accept: "application/json, text/plain, */*" }, timeout: 2500 }
+      );
+      if (resp.status !== 200) return null;
+      const data = safeJsonParse(resp.text);
+      if (data && !data.error) {
+        bcBandDetailsCache.set(key, data);
+        return data;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  async function probeBandcampAccountTypes(candidates) {
+    const list = candidates || [];
+    annotateCandidatesLabelTrust(list);
+    const toProbe = list.filter(
+      (c) =>
+        c &&
+        c.platform === "Bandcamp" &&
+        c._bc_band_id &&
+        !c._bc_has_explicit_label &&
+        c._bc_account_kind === "unknown" &&
+        c._label_trust !== "verified"
+    );
+    if (!toProbe.length) return;
+    await Promise.all(
+      toProbe.map(async (c) => {
+        const bData = await fetchBandcampBandDetails(c._bc_band_id);
+        if (!bData) return;
+        const cls = classifyBandcampAccount(
+          bData.discography || [],
+          (c.artists || [])[0] || "",
+          c._bc_band_name || c.label || ""
+        );
+        c._bc_account_kind = cls.kind;
+        c._bc_account_reason = cls.reason || "";
+      })
+    );
+    annotateCandidatesLabelTrust(list);
   }
 
   async function parseBandcampAlbumPage(url) {
@@ -3469,7 +3833,17 @@
     const isVA = artists.some((a) => /^(various|various artists)$/i.test(a));
     if (isVA) artists = ["Various Artists"];
 
-    const label = String((ld && ld.publisher && ld.publisher.name) || "").trim();
+    const mBand = html.match(/data-band="([^"]*)"/);
+    const bandData = mBand ? safeJsonParse(decodeHtmlEntities(mBand[1])) : null;
+    const bandId = (bandData && bandData.id) || (current && current.band_id) || "";
+    const explicitLabel = String((tralbum && tralbum.label) || "").trim();
+    const bandName = String((bandData && bandData.name) || (ld && ld.publisher && ld.publisher.name) || "").trim();
+    const label = explicitLabel || bandName;
+    const bcAccountKind = explicitLabel
+      ? "explicit_label"
+      : bandName && artistName && bandcampCreditMatchesArtist(bandName, artistName)
+      ? "artist_personal"
+      : "unknown";
     const relDate = parseBandcampDate(
       (tralbum && tralbum.album_release_date) || current.release_date || (ld && ld.datePublished) || ""
     );
@@ -3551,10 +3925,15 @@
         raw_type: rawType,
         is_various_artists: isVA,
         is_first_release: false,
-        edition_note: buildBandcampEditionNote(artistName, label, relDate),
+        edition_note: buildBandcampEditionNote(artistName, bandName || label, relDate),
         description,
         tracks,
         cover_url: coverUrl,
+        _bc_band_id: String(bandId || ""),
+        _bc_band_name: bandName,
+        _bc_has_explicit_label: !!explicitLabel,
+        _bc_account_kind: bcAccountKind,
+        _bc_account_reason: bcAccountKind === "artist_personal" ? "账号名与艺人名一致（个人主页，非厂牌）" : "",
       },
       null,
     ];
@@ -5631,7 +6010,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.73",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.74",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -5876,6 +6255,7 @@
         }
       }
 
+      annotateCandidatesLabelTrust(rawCandidates);
       sortCandidatesByPriority(rawCandidates, priorityOrder);
       if (hasLocal && rawCandidates.length) {
         pickBestCandidateForLocal(rawCandidates, localContext.files, priorityOrder, trackMode);
@@ -5894,6 +6274,8 @@
         );
         candidates = part.primary;
         filteredCandidates = part.filtered;
+        annotateCandidatesLabelTrust(candidates);
+        sortCandidatesByPriority(candidates, priorityOrder);
       }
 
       let bestLocalMatch = null;
@@ -6213,6 +6595,11 @@
         emitPartial("stage2b", 93, msg);
         await Promise.race([Promise.all(trackJobs), sleep(5500)]);
       }
+    }
+
+    const allBeforeFinal = Object.values(platformItems).flat();
+    if (allBeforeFinal.some((c) => c && c.platform === "Bandcamp") && isStillActive()) {
+      await Promise.race([probeBandcampAccountTypes(allBeforeFinal), sleep(2500)]);
     }
 
     return buildSnapshot(true, "done", 100, "");
@@ -9851,12 +10238,12 @@
     return "imperfect";
   }
 
-  function isFormMatchingCandidate(formSnap, candidate, expectedDate = "") {
+  function isFormMatchingCandidate(formSnap, candidate, expectedDate = "", expectedCompany = "") {
     if (!formSnap || !candidate) return false;
     const normLow = (s) => String(s || "").trim().toLowerCase();
     if (normLow(formSnap.title) !== normLow(candidate.title)) return false;
     if (normalizeNcmAlbumType(formSnap.type) !== normalizeNcmAlbumType(candidate.release_type)) return false;
-    const candLabel = normLow(candidate.normalized_label || candidate.label);
+    const candLabel = normLow(expectedCompany || candidate.normalized_label || candidate.label);
     if (normLow(formSnap.company) !== candLabel) return false;
     const expDate = normLow(expectedDate || candidate.release_date);
     if (expDate && normLow(formSnap.date) !== expDate) return false;
@@ -9946,9 +10333,20 @@
         }
         return;
       }
-      if (c.is_first_release && !list[bestIdx].is_first_release) {
-        bestIdx = idx;
-        bestEval = ev;
+      if (c.is_first_release !== list[bestIdx].is_first_release) {
+        if (c.is_first_release) {
+          bestIdx = idx;
+          bestEval = ev;
+        }
+        return;
+      }
+      const ta = getCandidateLabelTrustRank(c);
+      const tb = getCandidateLabelTrustRank(list[bestIdx]);
+      if (ta !== tb) {
+        if (ta > tb) {
+          bestIdx = idx;
+          bestEval = ev;
+        }
       }
     });
 
@@ -9986,8 +10384,11 @@
       });
       if (qAlb && cleanedFiltered.length) {
         const combined = [...cleanedPrimary, ...cleanedFiltered];
+        annotateCandidatesLabelTrust(combined);
         sortCandidatesByPriority(combined, priorityOrder);
         const part = partitionCandidatesByRelevance(combined, qAlb, qArt, []);
+        annotateCandidatesLabelTrust(part.primary);
+        sortCandidatesByPriority(part.primary, priorityOrder);
         return {
           candidates: part.primary,
           filteredCandidates: part.filtered,
@@ -10022,6 +10423,7 @@
     const combined = sameRevision
       ? [...rawList, ...rawFiltered]
       : [...rawList, ...rawFiltered].filter((c) => !(c && c._discogs_extra_best));
+    annotateCandidatesLabelTrust(combined);
     sortCandidatesByPriority(combined, priorityOrder);
     if (combined.length) {
       pickBestCandidateForLocal(combined, currentLocalFiles, priorityOrder, trackNumberMode);
@@ -10029,6 +10431,8 @@
     const part = qAlb
       ? partitionCandidatesByRelevance(combined, qAlb, qArt, currentLocalFiles)
       : { primary: combined, filtered: [] };
+    annotateCandidatesLabelTrust(part.primary);
+    sortCandidatesByPriority(part.primary, priorityOrder);
     const bestLocal = part.primary.length
       ? pickBestCandidateForLocal(part.primary, currentLocalFiles, priorityOrder, trackNumberMode)
       : null;
@@ -13290,6 +13694,13 @@
       user-select: none; transition: background 0.15s, color 0.15s;
     }
     .date-info-icon:hover, .date-info-icon:focus { background: #2563eb; color: #fff; border-color: #2563eb; outline: none; }
+    .date-info-icon.warn { background: #fef3c7; color: #b45309; border-color: #f59e0b; }
+    .date-info-icon.warn:hover, .date-info-icon.warn:focus { background: #d97706; color: #fff; border-color: #d97706; }
+    .cand-label-low-trust {
+      display: inline-block; margin-top: 3px; padding: 0 4px; border-radius: 4px;
+      font-size: 10px; font-weight: 600; line-height: 1.45;
+      color: #b45309; background: #fffbeb; border: 1px solid #fcd34d;
+    }
     .drag-handle {
       display: inline-flex; align-items: center; justify-content: center;
       cursor: grab; user-select: none; color: #94a3b8; font-size: 14px; line-height: 1;
@@ -13550,7 +13961,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.73</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.74</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13658,7 +14069,10 @@
                 </div>
                 <div class="field">
                   <div class="label-row">
-                    <label>* 发行公司</label>
+                    <span style="display:inline-flex;align-items:center;gap:6px;">
+                      <label>* 发行公司</label>
+                      <span id="companyResolutionInfoBtn" class="date-info-icon hidden" tabindex="0" aria-label="发行公司来源与可信度说明">i</span>
+                    </span>
                     <button id="btnSetNoLabel" type="button" class="btn btn-ghost btn-xs">对无厂牌发行一键填入 No Label</button>
                   </div>
                   <input id="fCompany" type="text" placeholder="厂牌 / 发行公司（无厂牌可点击右上按钮）" />
@@ -14234,6 +14648,7 @@
       settingsPriorityDraft: [...DEFAULT_SOURCE_PRIORITY],
       settingsDisabledBuiltinUpperDraft: [],
       dateResolutionNote: "",
+      companyResolutionNote: "",
       autofillLogs: [],
     };
 
@@ -14481,6 +14896,22 @@
         btn.classList.remove("hidden");
       } else {
         state.dateResolutionNote = "";
+        btn.classList.add("hidden");
+        hideFloatingTip();
+      }
+    }
+
+    function updateCompanyResolutionInfo(lr) {
+      const btn = $("companyResolutionInfoBtn");
+      if (!btn) return;
+      if (lr && (lr.upgraded || lr.lowTrust) && lr.note) {
+        const heading = lr.lowTrust ? "⚠️ 发行公司可信度提醒" : "🏷 发行公司跨平台优先选用";
+        state.companyResolutionNote = `<div><strong>${heading}</strong></div><div style="margin-top:3px;">当前采用：<strong>${escapeHtml(lr.final_label || "未填写")}</strong></div><div style="margin-top:2px;">${escapeHtml(lr.note)}</div>`;
+        btn.classList.toggle("warn", !!lr.lowTrust);
+        btn.classList.remove("hidden");
+      } else {
+        state.companyResolutionNote = "";
+        btn.classList.remove("warn");
         btn.classList.add("hidden");
         hideFloatingTip();
       }
@@ -15386,6 +15817,10 @@
     function doesCurrentFormMatchCandidate(candidate) {
       if (!candidate) return false;
       const dr = resolveReleaseDate(candidate, state.candidates, state.settings.source_priority);
+      const lr = resolveAlbumLabel(candidate, state.candidates, state.settings.source_priority);
+      const expCompany = lr && lr.final_label
+        ? formatLabelDiscogs(lr.final_label, buildUpperWordOpts(state.settings))
+        : "";
       const snap = {
         title: $("fTitle") ? $("fTitle").value : "",
         type: $("fType") ? $("fType").value : "专辑",
@@ -15396,7 +15831,7 @@
         hasReferenceTracklist: state.hasReferenceTracklist,
         tracks: state.tracks || [],
       };
-      return isFormMatchingCandidate(snap, candidate, dr && dr.final_date ? dr.final_date : "");
+      return isFormMatchingCandidate(snap, candidate, dr && dr.final_date ? dr.final_date : "", expCompany);
     }
 
     function renderBestMatchBanner(bestRes, discogsStats = null) {
@@ -15537,6 +15972,7 @@
 
       const prevSel = state.candidates[state.selectedCandidateIdx] || null;
       const trackMode = state.settings.track_number_mode || "per_disc";
+      annotateCandidatesLabelTrust(combined);
       sortCandidatesByPriority(combined, state.settings.source_priority);
       pickBestCandidateForLocal(combined, state.localFiles, state.settings.source_priority, trackMode);
       if (qAlb) {
@@ -15547,6 +15983,8 @@
         state.candidates = combined;
         state.filteredCandidates = [];
       }
+      annotateCandidatesLabelTrust(state.candidates);
+      sortCandidatesByPriority(state.candidates, state.settings.source_priority);
       const bestRes = state.candidates.length
         ? pickBestCandidateForLocal(state.candidates, state.localFiles, state.settings.source_priority, trackMode)
         : null;
@@ -15641,6 +16079,11 @@
             }
           }
 
+          if (platform === "Bandcamp") {
+            await Promise.race([probeBandcampAccountTypes(state.candidates), sleep(2500)]);
+          } else {
+            annotateCandidatesLabelTrust(state.candidates);
+          }
           sortCandidatesByPriority(state.candidates, state.settings.source_priority);
 
           if (prevSel) {
@@ -15676,6 +16119,11 @@
               updateDateResolutionInfo(dr);
             } else {
               updateDateResolutionInfo(null);
+            }
+            const lr = resolveAlbumLabel(curCand, state.candidates, state.settings.source_priority);
+            if (lr && lr.upgraded && lr.final_label) {
+              $("fCompany").value = formatLabelDiscogs(lr.final_label, buildUpperWordOpts(state.settings));
+              updateCompanyResolutionInfo(lr);
             }
           }
           if (addedCov) {
@@ -15816,6 +16264,7 @@
         renderCandidates();
         if (!userAlreadyChose) {
           updateDateResolutionInfo(null);
+          updateCompanyResolutionInfo(null);
           const recSources = reconciled.droppedExtraBest
             ? chooseRecommendedSources(state.candidates, state.settings.source_priority)
             : data.recommended_sources;
@@ -15878,6 +16327,11 @@
         const exIdx = state.candidates.findIndex((c) => c.url === cand.url);
         if (exIdx >= 0) state.candidates[exIdx] = cand;
         else state.candidates.push(cand);
+        if (cand.platform === "Bandcamp") {
+          await Promise.race([probeBandcampAccountTypes(state.candidates), sleep(2000)]);
+        } else {
+          annotateCandidatesLabelTrust(state.candidates);
+        }
         state.hasSearchedMetadata = true;
         renderAlbumDescMenu();
         if (cov && !state.webCovers.some((c) => c.url === cov.url)) {
@@ -16090,6 +16544,16 @@
         updateDateResolutionInfo(dr);
       } else if (field === "label") {
         $("fCompany").value = formatLabelDiscogs(c.normalized_label || c.label || "", buildUpperWordOpts(state.settings));
+        updateCompanyResolutionInfo(
+          c.platform === "Bandcamp" && c._label_trust === "low"
+            ? {
+                final_label: c.normalized_label || c.label || "",
+                upgraded: false,
+                lowTrust: true,
+                note: c._label_trust_reason || "该 Bandcamp 发行公司疑为艺人个人账号名（低可信），建议核实或点右上「No Label」",
+              }
+            : null
+        );
       } else if (field === "release_type") {
         $("fType").value = normalizeNcmAlbumType(c.release_type);
       } else if (field === "tracks") {
@@ -16188,6 +16652,7 @@
           restored._manual_restored = true;
           delete restored._filter_reason;
           state.candidates.push(restored);
+          annotateCandidatesLabelTrust(state.candidates);
           sortCandidatesByPriority(state.candidates, state.settings.source_priority);
           syncPlatformStatusCountsFromCandidates();
           renderPlatformStatuses();
@@ -16263,12 +16728,19 @@
         const covBadgeHtml = c.cover_url
           ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮查看高清封面">查看封面</span>`
           : "";
+        const labelValHtml = c.label
+          ? `<div>${escapeHtml(c.label)}</div>${
+              c.platform === "Bandcamp" && c._label_trust === "low"
+                ? `<div class="cand-label-low-trust" title="${escapeHtml(c._label_trust_reason || "疑为艺人个人账号名，非真实厂牌（低可信）")}">⚠️ 低可信（个人号）</div>`
+                : ""
+            }`
+          : "-";
         tr.innerHTML = `
           <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(cleanNote)}</div>${matchRowHtml}</td>
           <td>${cellWithUse(escapeHtml(c.title || "-"), "title", !!c.title)}</td>
           <td>${cellWithUse(escapeHtml((c.artists || []).join(", ") || "-"), "artists", !!(c.artists && c.artists.length))}</td>
           <td class="cand-nowrap">${cellWithUse(escapeHtml(c.release_date || "-"), "release_date", !!c.release_date, "选", "仅选用此字段", true)}</td>
-          <td>${cellWithUse(escapeHtml(c.label || "-"), "label", !!c.label)}</td>
+          <td>${cellWithUse(labelValHtml, "label", !!c.label)}</td>
           <td class="cand-type-cell">${cellWithUse(typeValHtml, "release_type", !!c.release_type, "选", "仅选用此字段", false)}</td>
           <td class="cand-nowrap">${tracksCellHtml}</td>
           <td class="cand-nowrap cand-center-cell">${linkCellHtml}</td>
@@ -16357,7 +16829,9 @@
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       autoResize($("fTitle"));
       $("fType").value = normalizeNcmAlbumType(c.release_type);
-      $("fCompany").value = formatLabelDiscogs(c.normalized_label || c.label || "", buildUpperWordOpts(state.settings));
+      const lr = resolveAlbumLabel(c, state.candidates, state.settings.source_priority);
+      $("fCompany").value = formatLabelDiscogs(lr.final_label || "", buildUpperWordOpts(state.settings));
+      updateCompanyResolutionInfo(lr);
       const dr = resolveReleaseDate(c, state.candidates, state.settings.source_priority);
       const finalDate = overrideDate || dr.final_date || "";
       $("fDate").value = finalDate;
@@ -18518,6 +18992,7 @@
       autoResize($("fTitle"));
       $("fType").value = "专辑";
       $("fCompany").value = "";
+      updateCompanyResolutionInfo(null);
       $("fDate").value = "";
       $("fDate").classList.remove("input-invalid");
       $("fDateErr").classList.add("hidden");
@@ -18645,7 +19120,10 @@
       refreshFormatNormCard();
     });
     $("fType").addEventListener("change", () => markBestMatchModified());
-    $("fCompany").addEventListener("input", () => markBestMatchModified());
+    $("fCompany").addEventListener("input", () => {
+      updateCompanyResolutionInfo(null);
+      markBestMatchModified();
+    });
     $("btnFormatAlbumTitle").addEventListener("click", () => {
       const mode = $("trackTitleFormatSelect").value || "title_all";
       if (!formatAlbumTitleNow(mode)) { alert("当前专辑名为空"); return; }
@@ -18692,6 +19170,7 @@
     });
     $("btnSetNoLabel").addEventListener("click", () => {
       $("fCompany").value = "No Label";
+      updateCompanyResolutionInfo(null);
       markBestMatchModified();
     });
     $("fDate").addEventListener("input", () => {
@@ -18704,6 +19183,17 @@
       updateDateResolutionInfo(null);
       markBestMatchModified();
     });
+    const companyInfoBtnEl = $("companyResolutionInfoBtn");
+    if (companyInfoBtnEl) {
+      companyInfoBtnEl.addEventListener("mouseenter", () => {
+        if (state.companyResolutionNote) showFloatingTipFor(companyInfoBtnEl, state.companyResolutionNote);
+      });
+      companyInfoBtnEl.addEventListener("mouseleave", hideFloatingTip);
+      companyInfoBtnEl.addEventListener("focus", () => {
+        if (state.companyResolutionNote) showFloatingTipFor(companyInfoBtnEl, state.companyResolutionNote);
+      });
+      companyInfoBtnEl.addEventListener("blur", hideFloatingTip);
+    }
     const dateInfoBtnEl = $("dateResolutionInfoBtn");
     if (dateInfoBtnEl) {
       dateInfoBtnEl.addEventListener("mouseenter", () => {
@@ -19263,6 +19753,7 @@
       autoResize($("fTitle"));
       $("fType").value = "专辑";
       $("fCompany").value = "";
+      updateCompanyResolutionInfo(null);
       $("fDate").value = "";
       $("fDate").classList.remove("input-invalid");
       $("fDateErr").classList.add("hidden");
