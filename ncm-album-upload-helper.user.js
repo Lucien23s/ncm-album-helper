@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.67
+// @version      2.0.68
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.67";
+  const SCRIPT_VERSION = "2.0.68";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.67" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.68" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5535,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.67",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.68",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -6726,6 +6726,25 @@
     return false;
   }
 
+  function isPlausibleNcmRewriteQuery(origQuery, rewriteQuery) {
+    const q = String(origQuery || "").trim();
+    const rw = String(rewriteQuery || "").trim();
+    if (!q || !rw || q.toLowerCase() === rw.toLowerCase()) return false;
+    const qLow = q.toLowerCase();
+    const rwLow = rw.toLowerCase();
+    const qDigits = qLow.replace(/\D+/g, "");
+    const rwDigits = rwLow.replace(/\D+/g, "");
+    // Never accept a server spell-rewrite that alters a 3+ digit identifier (e.g. "2121a" -> "1219")
+    if (qDigits.length >= 3 && rwDigits !== qDigits && !qDigits.includes(rwDigits) && !rwDigits.includes(qDigits)) {
+      return false;
+    }
+    const maxLen = Math.max(qLow.length, rwLow.length);
+    const dist = damerauLevenshteinDist(qLow, rwLow);
+    if (maxLen <= 5 && dist > 1) return false;
+    const sim = computeArtistNameSimilarity(q, rw);
+    return sim >= 0.72 || (maxLen >= 6 && dist <= 2 && sim >= 0.65);
+  }
+
   function buildNcmFuzzyFallbackQueries(query, maxQueries = 4) {
     const q = String(query || "").trim().replace(/\s+/g, " ");
     const qLow = q.toLowerCase();
@@ -7213,6 +7232,7 @@
     let verifiedSongArts = [];
     let greySongMatches = [];
     let correctedQuery = "";
+    let deferredRwQuery = "";
     const correctedDirectArts = [];
 
     if (songPromise) {
@@ -7227,19 +7247,24 @@
       if (signal && signal.aborted) return null;
 
       // Layer 1: If NetEase song search returned an official server spell-correction (queryRewriteInfo.rewriteQuery),
-      // feed it straight into type=100 artist search to retrieve ALL corrected artists (e.g. kraftworks -> kraftwerk)!
+      // only trust it directly when it is genuinely similar to the user's query (e.g. kraftworks -> kraftwerk).
+      // Wild rewrites (e.g. 2121a -> 1219) are deferred so Layer 2 client-side fuzzy search ("2121") gets priority!
       const rwQuery = songRes && songRes.rewriteQuery ? String(songRes.rewriteQuery).trim() : "";
       if (rwQuery && p1.arts.length < 5 && !(signal && signal.aborted)) {
-        const corrPage = await fetchNcmArtistPageRaw(rwQuery, 0, 100, { signal, timeout: 6000 });
-        if (signal && signal.aborted) return null;
-        if (corrPage && Array.isArray(corrPage.arts) && corrPage.arts.length) {
-          correctedQuery = rwQuery;
-          for (const a of corrPage.arts) {
-            const aid = String((a && a.id) || "");
-            if (!aid || existingIds.has(aid)) continue;
-            existingIds.add(aid);
-            correctedDirectArts.push({ ...a, is_fuzzy_match: true });
+        if (isPlausibleNcmRewriteQuery(q, rwQuery)) {
+          const corrPage = await fetchNcmArtistPageRaw(rwQuery, 0, 100, { signal, timeout: 6000 });
+          if (signal && signal.aborted) return null;
+          if (corrPage && Array.isArray(corrPage.arts) && corrPage.arts.length) {
+            correctedQuery = rwQuery;
+            for (const a of corrPage.arts) {
+              const aid = String((a && a.id) || "");
+              if (!aid || existingIds.has(aid)) continue;
+              existingIds.add(aid);
+              correctedDirectArts.push({ ...a, is_fuzzy_match: true });
+            }
           }
+        } else {
+          deferredRwQuery = rwQuery;
         }
       }
 
@@ -7367,10 +7392,27 @@
       }
     }
 
+    // Layer 3 last-resort fallback: if even client-side fuzzy search yielded 0 artists and NetEase gave a deferred rewrite query, use it rather than empty
+    if (!correctedQuery && deferredRwQuery && !directArts.length && !verifiedSongArts.length && !fuzzyAddedArts.length && !(signal && signal.aborted)) {
+      const corrPage = await fetchNcmArtistPageRaw(deferredRwQuery, 0, 100, { signal, timeout: 6000 });
+      if (signal && signal.aborted) return null;
+      if (corrPage && Array.isArray(corrPage.arts) && corrPage.arts.length) {
+        correctedQuery = deferredRwQuery;
+        const seenFallback = new Set();
+        for (const a of corrPage.arts) {
+          const aid = String((a && a.id) || "");
+          if (!aid || seenFallback.has(aid)) continue;
+          seenFallback.add(aid);
+          correctedDirectArts.push({ ...a, is_fuzzy_match: true });
+        }
+      }
+    }
+
+    const finalRankQuery = correctedQuery || q;
     const { list, idExactId } = mergeIdExactAndSearchResults(
       idArt,
       [...directArts, ...correctedDirectArts, ...verifiedSongArts, ...fuzzyAddedArts],
-      rankQuery,
+      finalRankQuery,
       NCM_ARTIST_MAX_RESULTS
     );
     const searchTotal = Math.max(p1.total, p2.total, directArts.length, correctedDirectArts.length);
@@ -12988,9 +13030,10 @@
       background: #2563eb; border-color: #2563eb; color: #fff; outline: none;
     }
     .cover-float-preview {
-      position: fixed; z-index: 2147483647; max-width: min(560px, calc(100vw - 32px)); padding: 10px;
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      z-index: 2147483647; max-width: min(560px, calc(100vw - 32px)); padding: 10px;
       border-radius: 10px; background: #0f172a; color: #f8fafc;
-      box-shadow: 0 18px 46px rgba(15, 23, 42, 0.48); border: 1px solid rgba(148, 163, 184, 0.32);
+      box-shadow: 0 22px 60px rgba(15, 23, 42, 0.55); border: 1px solid rgba(148, 163, 184, 0.35);
       pointer-events: none;
     }
     .cover-float-img-box {
@@ -13388,7 +13431,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.67</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.68</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13399,6 +13442,7 @@
           <div id="wbUpdateBanner" class="wb-update-banner hidden">
             <span id="wbUpdateBannerText">🎉 发现新版本</span>
             <div style="display:flex;align-items:center;gap:6px;">
+              <button id="btnBannerRefreshPage" type="button" class="btn btn-success btn-xs hidden">🔄 刷新当前页面</button>
               <button id="btnBannerUpdateNow" type="button" class="btn btn-primary btn-xs">⬆️ 立即更新</button>
               <button id="btnBannerDismissUpdate" type="button" class="btn btn-secondary btn-xs">收起</button>
             </div>
@@ -14106,29 +14150,9 @@
       }
     }
 
-    function positionCoverFloatPreview(anchorEl) {
+    function showCoverFloatPreview(_anchorEl, coverUrl, coverLabel) {
       const box = $("wbCoverFloatPreview");
-      if (!box || !anchorEl || box.classList.contains("hidden")) return;
-      const rect = anchorEl.getBoundingClientRect();
-      const boxRect = box.getBoundingClientRect();
-      const vw = uiWin.innerWidth || window.innerWidth || 1280;
-      const vh = uiWin.innerHeight || window.innerHeight || 800;
-      let left = rect.right + 10;
-      if (left + boxRect.width > vw - 10) {
-        left = Math.max(10, rect.left - boxRect.width - 10);
-      }
-      let top = rect.top - 12;
-      if (top + boxRect.height > vh - 10) {
-        top = Math.max(10, vh - boxRect.height - 10);
-      }
-      if (top < 10) top = 10;
-      box.style.left = `${Math.round(left)}px`;
-      box.style.top = `${Math.round(top)}px`;
-    }
-
-    function showCoverFloatPreview(anchorEl, coverUrl, coverLabel) {
-      const box = $("wbCoverFloatPreview");
-      if (!box || !anchorEl || !coverUrl) return;
+      if (!box || !coverUrl) return;
       const myHover = ++coverFloatHoverToken;
       const cached = (state.webCovers || []).find((wc) => wc && wc.url === coverUrl) || null;
       const renderPopup = (src, dimsText) => {
@@ -14140,13 +14164,6 @@
           </div>
           <div class="cover-float-cap">${escapeHtml(cap)}</div>`;
         box.classList.remove("hidden");
-        const imgEl = box.querySelector("img");
-        if (imgEl) {
-          imgEl.addEventListener("load", () => {
-            if (myHover === coverFloatHoverToken) positionCoverFloatPreview(anchorEl);
-          });
-        }
-        positionCoverFloatPreview(anchorEl);
       };
       const initDims = cached && cached.width && cached.height ? `${cached.width}×${cached.height}` : "加载尺寸中...";
       renderPopup((cached && cached.preview_url) || coverUrl, initDims);
@@ -17387,10 +17404,8 @@
           const binding = { name: c.name, ncm_id: c.id, ncm_name: c.name, unlinked: false };
           commitArtistToTarget(binding);
           const upperWords = buildUpperWordOpts(state.settings);
-          state.artistCache = rememberArtistStore(c.name, c.id, c.name, upperWords);
-          if (q && !/^\d+$/.test(q) && q.toLowerCase() !== String(c.name || "").trim().toLowerCase()) {
-            state.artistCache = rememberArtistStore(q, c.id, c.name, upperWords);
-          }
+          const aliasToRemember = q && !/^\d+$/.test(q) ? q : c.name;
+          state.artistCache = rememberArtistStore(aliasToRemember, c.id, c.name, upperWords);
         });
         container.appendChild(row);
       });
@@ -18179,8 +18194,10 @@
     const openScriptUpdateInstall = () => {
       window.open(SCRIPT_UPDATE_URL, "_blank", "noopener");
       $("updateNoticeModal").classList.add("hidden");
+      if ($("wbUpdateBanner")) $("wbUpdateBanner").classList.remove("hidden");
+      if ($("btnBannerRefreshPage")) $("btnBannerRefreshPage").classList.remove("hidden");
       if ($("wbUpdateBannerText")) {
-        $("wbUpdateBannerText").textContent = "已打开更新页，在油猴中确认更新后请刷新当前页面才能生效";
+        $("wbUpdateBannerText").textContent = "已打开更新页，在油猴中确认更新后请点击右侧「刷新当前页面」使其生效";
       }
     };
 
@@ -18245,6 +18262,11 @@
     });
     $("btnUpdateNow").addEventListener("click", openScriptUpdateInstall);
     $("btnBannerUpdateNow").addEventListener("click", openScriptUpdateInstall);
+    if ($("btnBannerRefreshPage")) {
+      $("btnBannerRefreshPage").addEventListener("click", () => {
+        (uiWin || window).location.reload();
+      });
+    }
     $("btnLaterUpdate").addEventListener("click", () => $("updateNoticeModal").classList.add("hidden"));
     $("btnBannerDismissUpdate").addEventListener("click", () => {
       updateBannerDismissedInSession = true;
