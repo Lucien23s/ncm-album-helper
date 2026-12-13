@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.66
+// @version      2.0.67
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.66";
+  const SCRIPT_VERSION = "2.0.67";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.66" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.67" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5535,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.66",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.67",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -10648,6 +10648,10 @@
     "\uFF5D": "}", // ｝
     "\uFF5E": "~", // ～
     "\u3000": " ", // 全角空格
+    "\u3001": ",", // 、
+    "\u3002": ".", // 。
+    "\u3010": "[", // 【
+    "\u3011": "]", // 】
     "\u2018": "'", // ‘
     "\u2019": "'", // ’
     "\u201C": '"', // “
@@ -10682,6 +10686,7 @@
       [/\uFF08([^\uFF08\uFF09]*)\uFF09/g, "(", ")"],
       [/\uFF3B([^\uFF3B\uFF3D]*)\uFF3D/g, "[", "]"],
       [/\uFF5B([^\uFF5B\uFF5D]*)\uFF5D/g, "{", "}"],
+      [/\u3010([^\u3010\u3011]*)\u3011/g, "[", "]"],
     ];
     for (const [re, openCh, closeCh] of bracketPairs) {
       out = out.replace(re, (match, inner, offset, fullStr) => {
@@ -10695,7 +10700,7 @@
     }
 
     // Step 2: Convert remaining fullwidth punctuation & curly quotes in Western context
-    const bracketChars = "\uFF08\uFF09\uFF3B\uFF3D\uFF5B\uFF5D";
+    const bracketChars = "\uFF08\uFF09\uFF3B\uFF3D\uFF5B\uFF5D\u3010\u3011";
     let res = "";
     for (let i = 0; i < out.length; i++) {
       const ch = out[i];
@@ -12895,6 +12900,20 @@
     .artist-chip.bound .artist-status-tag { background: #dcfce7; color: #15803d; }
     .artist-chip.unlinked .artist-status-tag { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; }
     .chip-btn { border: none; background: transparent; cursor: pointer; padding: 0 3px; font-size: 12px; }
+    .chip-action-pill {
+      display: inline-flex; align-items: center; gap: 3px;
+      padding: 2px 8px; border-radius: 999px;
+      border: 1px solid #86efac; background: #fff; color: #15803d;
+      font-size: 11px; font-weight: 600; line-height: 1.35; cursor: pointer;
+      white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .chip-action-pill:hover { background: #dcfce7; border-color: #4ade80; color: #166534; }
+    .artist-chip.unlinked .chip-action-pill {
+      border-color: #93c5fd; background: #eff6ff; color: #1d4ed8;
+    }
+    .artist-chip.unlinked .chip-action-pill:hover {
+      background: #dbeafe; border-color: #3b82f6; color: #1e40af;
+    }
     .inline-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
     .inline-add input[type="text"] { max-width: 300px; }
     .checkbox-inline { display: inline-flex !important; align-items: center; gap: 5px; margin: 0 !important; cursor: pointer; font-size: 13px !important; font-weight: 600 !important; color: #1f2430 !important; }
@@ -13369,7 +13388,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.66</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.67</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -14728,7 +14747,9 @@
         if (isVA) {
           chip.innerHTML = `<span><strong>${escapeHtml(displayName)}</strong></span>${statusBadge}<span>🔒</span>`;
         } else {
-          chip.innerHTML = `<span><strong>${escapeHtml(displayName)}</strong></span>${statusBadge}<button type="button" class="chip-btn" title="重新检索">🔍</button><button type="button" class="chip-btn" title="移除">✕</button>`;
+          const searchBtnText = isLinked ? "🔍 重新检索并关联" : "🔍 检索并关联";
+          const searchBtnTitle = isLinked ? "重新检索并关联网易云艺人" : "检索并关联网易云艺人";
+          chip.innerHTML = `<span><strong>${escapeHtml(displayName)}</strong></span>${statusBadge}<button type="button" class="chip-action-pill" title="${searchBtnTitle}">${searchBtnText}</button><button type="button" class="chip-btn" title="移除">✕</button>`;
           const btns = chip.querySelectorAll("button");
           btns[0].addEventListener("click", () => openArtistPicker({ type: "edit-album", index: idx }, a.name));
           btns[1].addEventListener("click", () => {
@@ -18525,7 +18546,7 @@
       `<div style="margin-bottom:4px;"><strong>② RYM 规范：</strong>句首、句尾及实词首字母大写，常见冠词/短介词/连词（如 the、of、in、and）保持小写，同时保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>③ 全部小写 / ④ 全部大写：</strong>整段统一转为全小写或全大写。</div>`,
       `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>可在右上角「⚙️ 设置与记忆库」中维护词表（含内置默认词表，如EP、OST），用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写。</div>`,
-      `<div style="margin-bottom:4px;"><strong>全/半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
+      `<div style="margin-bottom:4px;"><strong>全/半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / Feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
       `<div style="color:#cbd5e1;"><strong>提示：</strong>默认规则可在「⚙️ 设置与记忆库」中调整；选用在线参考资料默认保留平台原始大小写，按需手动点击按钮应用（已关联官方库的艺人不受影响）。</div>`,
     ].join("");
     const formatHelpBtnEl = $("formatHelpInfoBtn");
