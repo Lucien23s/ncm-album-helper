@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.63
+// @version      2.0.64
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.63";
+  const SCRIPT_VERSION = "2.0.64";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2822,7 +2822,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.63" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.64" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -5535,7 +5535,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.63",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.64",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -7809,8 +7809,8 @@
         key: "cover",
         label: "专辑封面",
         detail: opts.hasSelectedCover
-          ? "已选封面尚未完成规范化或不符合尺寸要求，请在步骤 ③ 重新选择可用封面"
-          : "尚未选择专辑封面，请在步骤 ③ 点选一张可用封面",
+          ? "已选封面尚未完成规范化或不符合尺寸要求，请在步骤 ④ 重新选择可用封面"
+          : "尚未选择专辑封面，请在步骤 ④ 点选一张可用封面",
         scrollTarget: "cover",
       });
     }
@@ -12955,9 +12955,9 @@
     .cand-plat-head { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .cand-cover-badge {
       display: inline-flex; align-items: center; justify-content: center;
-      padding: 1px 5px; border-radius: 5px; border: 1px solid #bfdbfe; background: #eff6ff;
-      color: #1d4ed8; font-size: 11px; line-height: 1.25; cursor: pointer; user-select: none;
-      transition: background 0.15s, border-color 0.15s, color 0.15s;
+      padding: 1px 6px; border-radius: 999px; border: 1px solid #bfdbfe; background: #eff6ff;
+      color: #1d4ed8; font-size: 10.5px; font-weight: 600; line-height: 1.35; cursor: pointer; user-select: none;
+      white-space: nowrap; transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
     .cand-cover-badge:hover, .cand-cover-badge:focus {
       background: #2563eb; border-color: #2563eb; color: #fff; outline: none;
@@ -13356,7 +13356,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.63</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.64</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -13625,10 +13625,13 @@
               </div>
             </section>
 
-            <!-- Unified Format Normalization Section (between Step 2 & Step 3) -->
+            <!-- Step 3: Format Normalization -->
             <section class="card" id="formatNormCard">
               <div class="card-header" style="margin-bottom:10px;">
-                <h2>✨ 格式规范化</h2>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <h2>③ 格式规范化</h2>
+                  <span id="formatHelpInfoBtn" class="date-info-icon" tabindex="0" aria-label="格式规范化规则说明">i</span>
+                </div>
                 <span class="sub-hint" style="margin:0;">统一规范专辑名、曲目列表与未关联艺人名，并自动检测全 / 半角标点</span>
               </div>
               <div class="format-card-controls">
@@ -13655,9 +13658,9 @@
               <div id="punctDetectBox" class="punct-alert-box hidden"></div>
             </section>
 
-            <!-- Step 3 -->
+            <!-- Step 4 -->
             <section class="card">
-              <div class="card-header" style="margin-bottom:10px;"><h2>③ 封面挑选 & 规范化</h2></div>
+              <div class="card-header" style="margin-bottom:10px;"><h2>④ 封面挑选 & 规范化</h2></div>
               <div class="cover-layout">
                 <div class="cover-pool-col">
                   <div class="sub-hint" style="margin-top:0;margin-bottom:6px;">封面基准尺寸为 600×600，低于基准尺寸超过一半不允许使用，略低于时自动拉伸到基准尺寸，高于时则保持原尺寸不变</div>
@@ -13681,10 +13684,10 @@
               </div>
             </section>
 
-            <!-- Step 4 -->
+            <!-- Step 5 -->
             <section class="card">
               <div class="card-header">
-                <h2>④ 一键填入当前上传页（会停在“提交审核”前由你确认）</h2>
+                <h2>⑤ 一键填入当前上传页（会停在“提交审核”前由你确认）</h2>
                 <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
               </div>
               <div class="progress-wrap"><div id="progressBar" class="progress-bar" style="width:0%"></div></div>
@@ -13869,15 +13872,12 @@
           <div class="form-grid">
             <div class="field"><label>默认曲风</label><select id="sDefaultGenre"></select></div>
             <div class="field"><label>默认语种</label><select id="sDefaultLang"></select></div>
-            <div class="field" title="步骤 ③「自动推荐」模式：原图长边÷短边 ≤ 该阈值时自动拉伸 1:1，高于该阈值时自动改用黑/白底留边填充">
+            <div class="field" title="步骤 ④「自动推荐」模式：原图长边÷短边 ≤ 该阈值时自动拉伸 1:1，高于该阈值时自动改用黑/白底留边填充">
               <label>自动推荐封面规范策略的尺寸比例阈值（默认 1.2）</label>
               <input id="sThreshold" type="number" step="0.01" min="1.0" max="2.0" />
             </div>
             <div class="field">
-              <div class="label-row" style="justify-content:flex-start;gap:6px;height:auto;margin-bottom:4px;">
-                <label style="margin:0;">默认格式规范化规则</label>
-                <span id="formatHelpInfoBtn" class="date-info-icon" tabindex="0" aria-label="默认格式规范化规则说明">i</span>
-              </div>
+              <label>默认格式规范化规则</label>
               <select id="sDefaultTitleFormat">
                 <option value="title_all">① 所有单词首字母大写+保留部分全大写规则（Discogs规范）</option>
                 <option value="title_rym">② 部分单词首字母大写+保留部分全大写规则（RYM规范）</option>
@@ -15062,7 +15062,7 @@
         } else if (ps.state === "empty") {
           el.textContent = `${ps.platform}: 0 条`;
         } else if (ps.state === "loading") {
-          el.textContent = `⏳ ${ps.platform}: 重试中...`;
+          el.textContent = `⏳ ${ps.platform}: ${ps.message || "检索中..."}`;
         } else if (ps.state === "unconfigured") {
           el.textContent = `⚙ ${ps.platform}: ${ps.message}`;
           el.title =
@@ -15322,6 +15322,7 @@
       const st = state.platformStatuses.find((x) => x.platform === platform);
       if (!st || st.state === "loading") return;
       st.state = "loading";
+      st.message = "重试中...";
       renderPlatformStatuses();
 
       const startedLocalRev = state.localAudioRev;
@@ -15874,7 +15875,7 @@
                 : `<span style="color:#94a3b8;">-</span>`;
               const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
               const covBadge = c.cover_url
-                ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">🖼</span>`
+                ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">封面</span>`
                 : "";
               return `<tr>
                 <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}</div><div style="font-size:11px;color:#64748b;">${escapeHtml(c.edition_note || "")}</div><span class="filtered-reason-pill">${escapeHtml(reason)}</span></td>
@@ -15995,7 +15996,7 @@
           : `<span style="color:#94a3b8;">-</span>`;
         const covLabel = `${c.platform}${c.edition_note ? ` · ${c.edition_note}` : ""}`;
         const covBadgeHtml = c.cover_url
-          ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">🖼</span>`
+          ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.cover_url)}" data-cover-label="${escapeHtml(covLabel)}" tabindex="0" title="悬浮预览封面，点击查看大图">封面</span>`
           : "";
         tr.innerHTML = `
           <td><div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadgeHtml}</div><div style="font-size:11px;color:#667085">${escapeHtml(c.edition_note || "")}</div>${matchRowHtml}</td>
@@ -18441,12 +18442,13 @@
     }
 
     const FORMAT_HELP_TIP_HTML = [
-      `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">✨ 格式规范化规则说明</div>`,
+      `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">✨ 格式规范化说明</div>`,
       `<div style="margin-bottom:4px;"><strong>① Discogs 规范：</strong>所有英文单词首字母大写，同时按规则与词表保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>② RYM 规范：</strong>句首、句尾及实词首字母大写，常见冠词/短介词/连词（如 the、of、in、and）保持小写，同时保留全大写缩写。</div>`,
       `<div style="margin-bottom:4px;"><strong>③ 全部小写 / ④ 全部大写：</strong>整段统一转为全小写或全大写。</div>`,
-      `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>下方词表（含内置默认词表）用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写（如 ABBA、EP、OST）。</div>`,
-      `<div style="color:#cbd5e1;"><strong>生效说明：</strong>此项仅决定「格式规范化」版块下拉框的默认选中项，以及无参考曲目时清洗本地文件名的规则；选用在线参考资料时默认保留平台原始大小写，按需手动点击规范化按钮应用。</div>`,
+      `<div style="margin-bottom:4px;"><strong>自定义全大写词表：</strong>可在右上角「⚙️ 设置与记忆库」中维护词表（含内置默认词表），用于在使用 Discogs / RYM 规范化时强制保持指定缩写全大写（如 ABBA、EP、OST）。</div>`,
+      `<div style="margin-bottom:4px;"><strong>全 / 半角标点检测：</strong>自动检测西文含全角/弯引号及中日文含半角标点（放行 Live / Remix / feat. 等英文后缀），检出时将在下方提供一键转换。</div>`,
+      `<div style="color:#cbd5e1;"><strong>提示：</strong>默认规则可在「⚙️ 设置与记忆库」中调整；选用在线参考资料默认保留平台原始大小写，按需手动点击按钮应用（已关联官方库的艺人不受影响）。</div>`,
     ].join("");
     const formatHelpBtnEl = $("formatHelpInfoBtn");
     if (formatHelpBtnEl) {
