@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.74
+// @version      2.0.75
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -602,7 +602,7 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.74";
+  const SCRIPT_VERSION = "2.0.75";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -2518,7 +2518,7 @@
     return m ? parseInt(m[1], 10) : null;
   }
 
-  async function discogsGet(url, headers, retries = 1, abortOn429 = false, timeoutMs = 9000) {
+  async function discogsGet(url, headers, retries = 1, abortOn429 = false, timeoutMs = 7500) {
     let resp = null;
     for (let i = 0; i <= retries; i++) {
       resp = await gmRequest(url, { headers, timeout: timeoutMs });
@@ -3125,7 +3125,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.74" };
+    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.75" };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -3142,7 +3142,7 @@
           totalVersions: 0,
           indexedVersions: 0,
           probedCount: 0,
-          maxProbes: hasToken ? 12 : 6,
+          maxProbes: hasToken ? 8 : 5,
           earlyStopped: false,
           stoppedByRateLimit: false,
         }
@@ -3400,12 +3400,17 @@
       const bailedMasterGroups = new Set();
       const masterBestRate = new Map();
       const masterProbeCounts = new Map();
-      const BATCH_SIZE = 3;
+      const BATCH_SIZE = 4;
+      const tProbeStart = Date.now();
+      const PROBE_SOFT_BUDGET_MS = 8500;
       let cursor = 0;
       let batchIndex = 0;
 
       while (cursor < probeQueue.length) {
         if (probeStats.probedCount >= maxResults && typeof localContext.isStillActive === "function" && !localContext.isStillActive()) {
+          break;
+        }
+        if (batchIndex > 0 && probeStats.probedCount >= 3 && Date.now() - tProbeStart >= PROBE_SOFT_BUDGET_MS) {
           break;
         }
         if (batchIndex > 0 && rateRemaining !== null && rateRemaining <= 4) {
@@ -3482,14 +3487,15 @@
           }
 
           const ev = det._local_eval;
+          const effMatchRate = ev && ev.valid ? Math.max(ev.matchRate || 0, ev.contentMatchRate || 0) : 0;
           if (
             ev &&
             ev.valid &&
             ev.exactTrackCount &&
-            ev.matchRate >= 98 &&
+            effMatchRate >= 97 &&
             ev.missingCount === 0 &&
             ev.unmatchedCount === 0 &&
-            (ev.avgDurationDiffSec === null || ev.avgDurationDiffSec <= 3)
+            (ev.avgDurationDiffSec === null || ev.avgDurationDiffSec <= 5)
           ) {
             probeStats.earlyStopped = true;
             hitEarlyStop = true;
@@ -4363,11 +4369,17 @@
   }
 
   async function mbGet(url, retries = 2, opts = {}) {
-    const backoffs = [1000, 1400, 1800, 2200, 2600];
-    const timeoutMs = (opts && opts.timeout) || 9000;
+    const backoffs = [900, 1300, 1700, 2200, 2600];
+    const baseTimeoutMs = (opts && opts.timeout) || 6500;
+    const deadlineMs = opts && typeof opts.deadlineMs === "number" ? opts.deadlineMs : 0;
     let resp = null;
     for (let i = 0; i <= retries; i++) {
+      if (deadlineMs && i > 0 && Date.now() >= deadlineMs - 1000) break;
       await mbWaitTurn(1100);
+      if (deadlineMs && Date.now() >= deadlineMs - 600) break;
+      const timeoutMs = deadlineMs
+        ? Math.max(2500, Math.min(baseTimeoutMs, deadlineMs - Date.now()))
+        : baseTimeoutMs;
       try {
         resp = await gmRequest(url, { headers: MB_HEADERS, anonymous: true, timeout: timeoutMs });
         if (resp.status !== 503 && resp.status !== 429 && resp.status !== 502 && resp.status !== 504) {
@@ -4375,14 +4387,16 @@
         }
         if (i < retries) {
           const raMs = parseRetryAfterMs(resp.headers);
-          const jitter = 150 + Math.floor(Math.random() * 300);
-          const waitMs = Math.min(4000, Math.max(raMs, backoffs[i] || 2200) + jitter);
+          const jitter = 150 + Math.floor(Math.random() * 250);
+          const waitMs = Math.min(3500, Math.max(raMs, backoffs[i] || 1800) + jitter);
+          if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1200) break;
           mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
           await sleep(waitMs);
         }
       } catch (e) {
         if (i >= retries) throw e;
-        const waitMs = (backoffs[i] || 1400) + 150;
+        const waitMs = (backoffs[i] || 1200) + 150;
+        if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1200) throw e;
         mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
         await sleep(waitMs);
       }
@@ -4454,7 +4468,8 @@
     const retries = typeof opts.retries === "number" ? opts.retries : 2;
     const resp = await mbGet(
       `https://musicbrainz.org/ws/2/release/${mbid}?inc=recordings+artist-credits+labels+release-groups+url-rels&fmt=json`,
-      retries
+      retries,
+      opts && opts.deadlineMs ? { deadlineMs: opts.deadlineMs } : {}
     );
     if (!resp || resp.status !== 200) return null;
     const detail = safeJsonParse(resp.text);
@@ -4541,13 +4556,17 @@
     const exactParts = [`release:"${cleanAlb}"`];
     if (cleanArt) exactParts.push(`artist:"${cleanArt}"`);
     const limit = 20;
-    const searchRetries = opts && opts.isRetry ? 4 : 3;
-    const detailRetries = opts && opts.isRetry ? 3 : 2;
+    const isRetry = !!(opts && opts.isRetry);
+    const searchRetries = isRetry ? 3 : 1;
+    const detailRetries = isRetry ? 2 : 1;
+    const mbBudgetMs = isRetry ? 18000 : 8500;
+    const deadlineMs = Date.now() + mbBudgetMs;
     const results = [];
     try {
       let resp = await mbGet(
         `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(exactParts.join(" AND "))}&fmt=json&limit=${limit}`,
-        searchRetries
+        searchRetries,
+        { deadlineMs }
       );
       if (!resp || resp.status !== 200) {
         const code = resp ? resp.status : "err";
@@ -4597,12 +4616,13 @@
       };
 
       let scoredRels = scoreAndFilterMb(rels);
-      if (!scoredRels.length) {
+      if (!scoredRels.length && Date.now() < deadlineMs - 2000) {
         const looseParts = [`release:(${cleanAlb})`];
         if (cleanArt) looseParts.push(`artist:(${cleanArt})`);
         const resp2 = await mbGet(
           `https://musicbrainz.org/ws/2/release/?query=${encodeURIComponent(looseParts.join(" AND "))}&fmt=json&limit=${limit}`,
-          1
+          0,
+          { deadlineMs }
         );
         if (resp2 && resp2.status === 200) {
           const rels2 = ((safeJsonParse(resp2.text) || {}).releases || []).slice();
@@ -4619,12 +4639,13 @@
       const topRels = scoredRels.slice(0, maxResults).map((x) => x.rel);
       const coverProbes = [];
       for (const rel of topRels) {
-        const det = await fetchMbReleaseDetail(rel.id, { skipCoverProbe: true, retries: detailRetries });
+        if (results.length >= 1 && Date.now() >= deadlineMs - 1800) break;
+        const det = await fetchMbReleaseDetail(rel.id, { skipCoverProbe: true, retries: detailRetries, deadlineMs });
         if (det) {
           results.push(det);
           // Overlap Cover Art Archive HEAD probe with the next MB release fetch (zero serial blocking!)
           coverProbes.push(
-            probeMbCoverUrl(rel.id, 2500).then((cu) => {
+            probeMbCoverUrl(rel.id, 1800).then((cu) => {
               if (cu) det.cover_url = cu;
             })
           );
@@ -5412,19 +5433,15 @@
         ? [`artist:"${String(artist).replace(/"/g, " ").trim()}" album:"${String(album).replace(/"/g, " ").trim()}"`, plainQ]
         : [plainQ];
 
+      const queryResults = await Promise.all(queries.map((q) => queryDeezer(q)));
       let rawHits = [];
       let lastErr = null;
-      for (let qi = 0; qi < queries.length; qi++) {
-        const res = await queryDeezer(queries[qi]);
-        if (res.error) {
-          lastErr = res.error;
-          if (qi === 0 && /HTTP 403/.test(res.error)) return [[], res.error];
-          continue;
-        }
-        if (res.hits.length) {
+      for (const res of queryResults) {
+        if (res.hits && res.hits.length) {
           rawHits = res.hits;
           break;
         }
+        if (res.error && !lastErr) lastErr = res.error;
       }
       if (!rawHits.length && lastErr) return [[], lastErr];
 
@@ -5846,30 +5863,27 @@
       const queries = hasArtist
         ? [`artist:"${String(artist).replace(/"/g, " ").trim()}" track:"${cleanT}"`, `${artist} ${cleanT}`.trim()]
         : [`track:"${cleanT}"`, cleanT];
-      for (const q of queries) {
-        try {
-          const resp = await deezerGet(`/search/track?q=${encodeURIComponent(q)}&limit=15`, preferEnglish);
-          if (resp.status !== 200) {
-            if (resp.status === 403) return [];
-            continue;
-          }
-          const sj = safeJsonParse(resp.text);
-          if (!sj || sj.error) continue;
-          for (const it of sj.data || []) {
-            const aid = String((it.album && it.album.id) || "");
-            if (!aid || !it.title) continue;
-            if (!trackTitleMatchesQuery(tq, it.title)) continue;
-            const artName = String((it.artist && it.artist.name) || "").trim();
-            const albName = String((it.album && it.album.title) || "").trim();
-            const artSc = hasArtist ? scoreArtistMatch(artist, artName, albName) : { ok: true, score: 100 };
-            if (hasArtist && artSc.score < 65) continue;
-            const albSc = scoreAlbumMatch(album, albName, artist);
-            const s = artSc.score + albSc.score;
-            const prev = picked.get(aid);
-            if (!prev || s > prev.s) picked.set(aid, { aid, s });
-          }
-          if (picked.size) break;
-        } catch (_) {}
+      const qResponses = await Promise.all(
+        queries.map((q) => deezerGet(`/search/track?q=${encodeURIComponent(q)}&limit=15`, preferEnglish).catch(() => null))
+      );
+      for (const resp of qResponses) {
+        if (!resp || resp.status !== 200) continue;
+        const sj = safeJsonParse(resp.text);
+        if (!sj || sj.error) continue;
+        for (const it of sj.data || []) {
+          const aid = String((it.album && it.album.id) || "");
+          if (!aid || !it.title) continue;
+          if (!trackTitleMatchesQuery(tq, it.title)) continue;
+          const artName = String((it.artist && it.artist.name) || "").trim();
+          const albName = String((it.album && it.album.title) || "").trim();
+          const artSc = hasArtist ? scoreArtistMatch(artist, artName, albName) : { ok: true, score: 100 };
+          if (hasArtist && artSc.score < 65) continue;
+          const albSc = scoreAlbumMatch(album, albName, artist);
+          const s = artSc.score + albSc.score;
+          const prev = picked.get(aid);
+          if (!prev || s > prev.s) picked.set(aid, { aid, s });
+        }
+        if (picked.size) break;
       }
       if (picked.size) break;
     }
@@ -6010,7 +6024,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.74",
+      "User-Agent": "NCMAlbumUploadHelper/2.0.75",
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -6231,8 +6245,13 @@
       Deezer: false,
       MusicBrainz: false,
     };
+    const platformElapsed = {};
     let discogsProbeStats = null;
     let spLinkedViaMb = false;
+    const earlyLocalTrackQueries = hasLocal ? pickDistinctiveTrackQueries(localContext.files, album, artist, 2) : [];
+    const earlyTrackRescueJobs = [];
+    const earlyTrackRescuedPlatforms = new Set();
+    const earlyBcProbeJobs = [];
 
     const activePlatforms = priorityOrder.filter((p) => !platformDone[p]);
     const totalActive = Math.max(1, activePlatforms.length);
@@ -6319,17 +6338,19 @@
         if (!isFinal && !platformDone[p]) {
           return { platform: p, state: "loading", count: cnt, message: "检索中..." };
         }
+        const elapsedMs = typeof platformElapsed[p] === "number" ? platformElapsed[p] : null;
         if (err && !cnt) {
-          return { platform: p, state: "error", count: 0, message: err };
+          return { platform: p, state: "error", count: 0, message: err, elapsed_ms: elapsedMs };
         }
         if (cnt > 0) {
-          return { platform: p, state: "ok", count: cnt, message: `${cnt} 条` };
+          return { platform: p, state: "ok", count: cnt, message: `${cnt} 条`, elapsed_ms: elapsedMs };
         }
         return {
           platform: p,
           state: "empty",
           count: 0,
           message: fCnt > 0 ? "0 条 (已过滤)" : "0 条",
+          elapsed_ms: elapsedMs,
         };
       });
 
@@ -6391,8 +6412,9 @@
     // Early zero-auth Spotify rescue promise triggered the moment MusicBrainz finishes during Stage 1
     let earlyMbSpotifyJob = null;
 
-    const wrapStage1 = (plat, promiseFactory) =>
-      Promise.resolve()
+    const wrapStage1 = (plat, promiseFactory) => {
+      const tPlatStart = Date.now();
+      return Promise.resolve()
         .then(promiseFactory)
         .catch((e) => [[], `${plat} 查询异常: ${e && e.message ? e.message : String(e)}`, null])
         .then((res) => {
@@ -6404,7 +6426,52 @@
           platformItems[plat] = items;
           platformErrs[plat] = err;
           platformDone[plat] = true;
+          platformElapsed[plat] = Date.now() - tPlatStart;
           stage1DoneCount += 1;
+
+          // Overlap Bandcamp account type probe immediately while slower Stage 1 platforms finish!
+          if (plat === "Bandcamp" && items.length && isStillActive()) {
+            earlyBcProbeJobs.push(probeBandcampAccountTypes(items).catch(() => {}));
+          }
+
+          // When local audio tracks are pre-imported, overlap track-title rescue for missed streaming platforms immediately inside Stage 1!
+          const isHardErrNow = /HTTP 401|HTTP 403|超时|timeout|网络错误|Token/i.test(String(err || ""));
+          if (hasLocal && earlyLocalTrackQueries.length && !items.length && !isHardErrNow && isStillActive()) {
+            const earlyRescuers = {
+              "Apple Music": () => rescueAppleMusicByTrack(album, artist, earlyLocalTrackQueries, localProfile),
+              Deezer: () => rescueDeezerByTrack(album, artist, earlyLocalTrackQueries, localProfile),
+              "YouTube Music": () => rescueYouTubeMusicByTrack(album, artist, earlyLocalTrackQueries, localProfile),
+              Spotify: hasSpotifyKey
+                ? () =>
+                    rescueSpotifyByTrack(
+                      album,
+                      artist,
+                      earlyLocalTrackQueries,
+                      settings.spotify_client_id,
+                      settings.spotify_client_secret,
+                      localProfile
+                    )
+                : null,
+            };
+            const fn = earlyRescuers[plat];
+            if (fn && !earlyTrackRescuedPlatforms.has(plat)) {
+              earlyTrackRescuedPlatforms.add(plat);
+              earlyTrackRescueJobs.push(
+                (async () => {
+                  try {
+                    const rescuedList = await fn();
+                    for (const cand of rescuedList || []) {
+                      if (!cand) continue;
+                      if (verifyRescuedCandidate(cand, album, artist, localContext.files, trackMode, null)) {
+                        const dup = platformItems[plat].some((x) => x && x.platform_id === cand.platform_id);
+                        if (!dup) platformItems[plat].unshift(cand);
+                      }
+                    }
+                  } catch (_) {}
+                })()
+              );
+            }
+          }
 
           // If MusicBrainz returned a linked Spotify album URL and Spotify API is unconfigured, kick off zero-auth fetch right now in parallel!
           if (plat === "MusicBrainz" && !hasSpotifyKey && items.length && !earlyMbSpotifyJob) {
@@ -6435,6 +6502,7 @@
           emitPartial("stage1", pct, msg);
           return res;
         });
+    };
 
     // === Stage 1: Concurrent 7-platform search with per-platform streaming updates ===
     const stage1Tasks = [];
@@ -6474,8 +6542,12 @@
     stage1Tasks.push(wrapStage1("MusicBrainz", () => searchMusicBrainz(album, artist, 2, localProfile)));
 
     await Promise.all(stage1Tasks);
-    if (earlyMbSpotifyJob) {
-      await Promise.race([earlyMbSpotifyJob, sleep(2500)]);
+    const earlyOverlaps = [];
+    if (earlyMbSpotifyJob) earlyOverlaps.push(earlyMbSpotifyJob);
+    if (earlyTrackRescueJobs.length) earlyOverlaps.push(Promise.all(earlyTrackRescueJobs));
+    if (earlyBcProbeJobs.length) earlyOverlaps.push(Promise.all(earlyBcProbeJobs));
+    if (earlyOverlaps.length && isStillActive()) {
+      await Promise.race([Promise.all(earlyOverlaps), sleep(2500)]);
     }
 
     // Evaluate Stage 1 candidates against local files (if present) so consensus & rescue know which platforms truly hit!
@@ -6548,12 +6620,12 @@
     }
     if (mbUrlJobs.length && isStillActive()) {
       emitPartial("stage2a", 86, "正在按 MusicBrainz 关联外链补全未命中平台...");
-      await Promise.race([Promise.all(mbUrlJobs), sleep(5000)]);
+      await Promise.race([Promise.all(mbUrlJobs), sleep(3500)]);
     }
 
-    // === Stage 2B: Distinctive Track-Title Reverse Lookup for still-missed platforms (with 5.5s soft budget) ===
+    // === Stage 2B: Distinctive Track-Title Reverse Lookup for still-missed platforms (with 3.5s soft budget) ===
     const trackQueries = hasLocal
-      ? pickDistinctiveTrackQueries(localContext.files, album, artist, 2)
+      ? earlyLocalTrackQueries
       : consensus.anchorTracks.length
       ? pickDistinctiveTrackQueries(consensus.anchorTracks, album, artist, 2)
       : [];
@@ -6561,7 +6633,7 @@
     if (trackQueries.length && isStillActive()) {
       const trackJobs = [];
       const queueTrackRescue = (plat, fn) => {
-        if (hasTrustedHit(plat) || isHardPlatformFailure(plat)) return;
+        if (hasTrustedHit(plat) || isHardPlatformFailure(plat) || earlyTrackRescuedPlatforms.has(plat)) return;
         trackJobs.push(
           (async () => {
             try {
@@ -6593,13 +6665,13 @@
         const msg = `正在对未命中平台执行曲目反查补搜（参考曲目「${trackQueries[0]}」）...`;
         if (onProgress) onProgress(msg, 93);
         emitPartial("stage2b", 93, msg);
-        await Promise.race([Promise.all(trackJobs), sleep(5500)]);
+        await Promise.race([Promise.all(trackJobs), sleep(3500)]);
       }
     }
 
     const allBeforeFinal = Object.values(platformItems).flat();
-    if (allBeforeFinal.some((c) => c && c.platform === "Bandcamp") && isStillActive()) {
-      await Promise.race([probeBandcampAccountTypes(allBeforeFinal), sleep(2500)]);
+    if (allBeforeFinal.some((c) => c && c.platform === "Bandcamp" && c._bc_account_kind === "unknown") && isStillActive()) {
+      await Promise.race([probeBandcampAccountTypes(allBeforeFinal), sleep(1200)]);
     }
 
     return buildSnapshot(true, "done", 100, "");
@@ -13961,7 +14033,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.74</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.75</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15739,10 +15811,13 @@
         const el = document.createElement(ps.state === "error" || ps.state === "unconfigured" ? "button" : "span");
         if (el.tagName === "BUTTON") el.type = "button";
         el.className = `plat-pill ${ps.state}`;
+        const elapsedTip = typeof ps.elapsed_ms === "number" ? `（耗时 ${(ps.elapsed_ms / 1000).toFixed(1)}s）` : "";
         if (ps.state === "ok") {
           el.textContent = `✓ ${ps.platform}: ${ps.count} 条`;
+          if (elapsedTip) el.title = `${ps.platform}：${ps.count} 条${elapsedTip}`;
         } else if (ps.state === "empty") {
           el.textContent = `${ps.platform}: 0 条`;
+          if (elapsedTip) el.title = `${ps.platform}：${ps.message || "0 条"}${elapsedTip}`;
         } else if (ps.state === "loading") {
           el.textContent = `⏳ ${ps.platform}: ${ps.message || "检索中..."}`;
         } else if (ps.state === "unconfigured") {
@@ -15754,7 +15829,7 @@
           el.addEventListener("click", openSettingsModal);
         } else if (ps.state === "error") {
           el.textContent = `⚠ ${ps.platform}: 失败 ↻`;
-          el.title = `${ps.message}（点击仅单独重试 ${ps.platform}）`;
+          el.title = `${ps.message}${elapsedTip}（点击仅单独重试 ${ps.platform}）`;
           el.addEventListener("click", () => retrySinglePlatformUI(ps.platform));
         }
         bar.appendChild(el);
