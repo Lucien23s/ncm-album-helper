@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.77
+// @version      2.0.78
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -714,7 +714,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.77";
+  const SCRIPT_VERSION = "2.0.78";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -14920,6 +14920,7 @@
         <span id="mpTitle">🚀 正在自动填表...</span>
         <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
           <button id="btnAbortAutofill" type="button" class="btn btn-danger-xs btn-xs hidden" title="立即停止自动填表并解锁页面">⏹ 停止</button>
+          <button id="btnResumeAutofill" type="button" class="btn btn-success btn-xs hidden" title="直接从上次中断位置继续自动填表">▶ 继续</button>
           <button id="btnExpandFromMini" type="button" class="btn btn-secondary btn-xs">展开日志</button>
           <button id="btnCloseMini" type="button" class="btn btn-secondary btn-xs" title="关闭进度条">✕</button>
         </div>
@@ -14939,7 +14940,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.77</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.78</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15628,6 +15629,7 @@
       artistPrefetchRunning: false,
       artistPrefetchPaused: false,
       pendingAutofillPayload: null,
+      lastAutofillPayload: null,
       autofillRunning: false,
       autofillAborted: false,
       autofillProgress: { coverSig: "", albumArtistsSig: "", discs: {} },
@@ -19438,7 +19440,9 @@
       if (state.autofillRunning) return;
       state.autofillRunning = true;
       state.autofillAborted = false;
+      state.lastAutofillPayload = payload;
       $("btnStartAutofill").disabled = true;
+      if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.add("hidden");
       state.autofillLogs = [];
       $("uploadLogs").textContent = "";
       $("mpTitle").textContent = "🚀 正在自动填表...";
@@ -19468,16 +19472,18 @@
         $("btnStartAutofill").textContent = "🔄 同步更新当前页面（不重复传音频）";
       } catch (e) {
         if (e && e.name === "AutofillAbortedError") {
-          appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。再次点击「继续自动填表」将自动接续未完成进度。");
+          appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。点击右下角「▶ 继续」即可自动接续未完成进度。");
           $("mpTitle").textContent = "⏹ 已停止自动填表（可续传）";
-          $("mpMsg").textContent = "已停止并解锁；再次点击填入将自动接续进度";
+          $("mpMsg").textContent = "已停止并解锁；点右上角「▶ 继续」即可自动接续";
           $("btnStartAutofill").textContent = "▶ 继续自动填表（自动接续进度）";
+          if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.remove("hidden");
         } else {
           const errLine = `填表异常: ${e.message}`;
           appendLog(errLine);
           $("mpTitle").textContent = "⚠️ 自动填表遇到异常";
           $("mpMsg").textContent = errLine;
           $("btnStartAutofill").textContent = "▶ 继续自动填表（自动接续进度）";
+          if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.remove("hidden");
         }
       } finally {
         state.autofillRunning = false;
@@ -20178,6 +20184,16 @@
       $("mpTitle").textContent = "⏹ 正在停止自动填表...";
       $("mpMsg").textContent = "等待当前步骤结束后立即解锁页面...";
     });
+    if ($("btnResumeAutofill")) {
+      $("btnResumeAutofill").addEventListener("click", () => {
+        if (state.autofillRunning) return;
+        if (state.lastAutofillPayload) {
+          executeAutofill(state.lastAutofillPayload);
+        } else {
+          startAutofill();
+        }
+      });
+    }
     $("btnExpandFromMini").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       if (!state.autofillRunning) $("miniProgress").classList.add("hidden");
