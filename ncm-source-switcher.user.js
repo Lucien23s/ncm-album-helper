@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.1.0
+// @version      1.1.1
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、官方222语种/26曲风、①②③④格式规范化与标点检测、1:1封面处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -57,7 +57,10 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.1.0";
+  const SCRIPT_VERSION =
+    typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
+      ? String(GM_info.script.version).trim()
+      : "1.1.1";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
   // ONLY announce presence for NCM Resource Checker and exit immediately (<0.1ms).
@@ -597,8 +600,19 @@
   async function checkScriptUpdate(force = false) {
     const cached = loadUpdateCache();
     if (!force && cached && Date.now() - Number(cached.checkedAt || 0) < BG_UPDATE_COOLDOWN_MS) {
-      latestUpdateInfo = cached;
-      return cached;
+      const remoteVer = String(cached.remoteVersion || "").trim();
+      const info = {
+        remoteVersion: remoteVer,
+        hasUpdate: !!(remoteVer && compareSemver(remoteVer, SCRIPT_VERSION) > 0),
+        checkedAt: Number(cached.checkedAt || 0),
+      };
+      latestUpdateInfo = info;
+      if (cached.hasUpdate !== info.hasUpdate) {
+        try {
+          if (typeof GM_setValue === "function") GM_setValue(UPDATE_CACHE_KEY, JSON.stringify(info));
+        } catch (_) {}
+      }
+      return info;
     }
     try {
       const r = await gmRequest(`${UPDATE_URL}?t=${Date.now()}`, { anonymous: true, timeout: 8000 });
@@ -3241,7 +3255,12 @@
       const banner = $("wbUpdateBanner");
       const bannerTxt = $("wbUpdateBannerText");
       if (!btn || !info) return;
-      if (info.hasUpdate) {
+      const hasNewer = !!(
+        info.hasUpdate &&
+        info.remoteVersion &&
+        compareSemver(info.remoteVersion, SCRIPT_VERSION) > 0
+      );
+      if (hasNewer) {
         btn.textContent = `版本号：${SCRIPT_VERSION} · 有新版`;
         btn.classList.add("has-update");
         btn.title = `发现新版本 v${info.remoteVersion}，点击更新`;
@@ -3253,6 +3272,9 @@
       } else {
         btn.textContent = manual ? `版本号：${SCRIPT_VERSION} · 已最新` : `版本号：${SCRIPT_VERSION}`;
         btn.classList.remove("has-update");
+        btn.title = "点击检查脚本更新";
+        if (banner) banner.classList.add("hidden");
+        if ($("swFabBadge") && $("swFabBadge").textContent === "有新版") updateFabBadge("");
         if (manual) {
           setTimeout(() => {
             if (!latestUpdateInfo || !latestUpdateInfo.hasUpdate) btn.textContent = `版本号：${SCRIPT_VERSION}`;
@@ -5320,7 +5342,12 @@
     $("btnOpenSettings").addEventListener("click", openSettingsModal);
 
     $("swVerBtn").addEventListener("click", async () => {
-      if (latestUpdateInfo && latestUpdateInfo.hasUpdate) {
+      if (
+        latestUpdateInfo &&
+        latestUpdateInfo.hasUpdate &&
+        latestUpdateInfo.remoteVersion &&
+        compareSemver(latestUpdateInfo.remoteVersion, SCRIPT_VERSION) > 0
+      ) {
         window.open(UPDATE_URL, "_blank", "noopener");
         $("btnBannerRefreshPage").classList.remove("hidden");
         return;
