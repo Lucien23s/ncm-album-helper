@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.7
+// @version      1.0.8
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -28,7 +28,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.7";
+  const CHECKER_VERSION = "1.0.8";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -357,6 +357,61 @@
     };
   }
 
+  function isRymSecondaryTitleNode(node, parentEl) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.matches && node.matches(".subtext, .localized_name, .alt_title, .album_title_alt")) return true;
+    if (node.tagName === "SPAN") {
+      const inlineSize = String((node.style && node.style.fontSize) || "").trim();
+      if (node.style && node.style.color && /em$/i.test(inlineSize) && parseFloat(inlineSize) < 1) {
+        return true;
+      }
+      try {
+        if (parentEl) {
+          const pSize = parseFloat(window.getComputedStyle(parentEl).fontSize || "0");
+          const cSize = parseFloat(window.getComputedStyle(node).fontSize || "0");
+          if (pSize > 0 && cSize > 0 && cSize <= pSize * 0.82) return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function extractRymPrimaryAndAlt(el, extraExcludeSel = "") {
+    if (!el) return { primary: "", alts: [] };
+    const skipSel = extraExcludeSel
+      ? `.ncm-rc-host, script, style, input, button, ${extraExcludeSel}`
+      : ".ncm-rc-host, script, style, input, button";
+    const mainParts = [];
+    const alts = [];
+    const pushAlt = (raw) => {
+      const t = String(raw || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
+      if (t && !alts.some((x) => x.toLowerCase() === t.toLowerCase())) alts.push(t);
+    };
+
+    const walk = (parent) => {
+      for (const node of Array.from(parent.childNodes || [])) {
+        if (node.nodeType === 3) {
+          const t = String(node.textContent || "").trim();
+          if (t) mainParts.push(t);
+        } else if (node.nodeType === 1) {
+          if (node.matches && node.matches(skipSel)) continue;
+          if (isElementHidden(node)) continue;
+          if (isRymSecondaryTitleNode(node, el)) {
+            pushAlt(node.textContent || "");
+            continue;
+          }
+          walk(node);
+        }
+      }
+    };
+    walk(el);
+    const primary = mainParts.join(" ").replace(/\s+/g, " ").trim();
+    return {
+      primary,
+      alts: alts.filter((a) => a.toLowerCase() !== primary.toLowerCase()),
+    };
+  }
+
   function extractRymPageInfo() {
     // STRICTLY DOM-ONLY: zero network requests to rateyourmusic.com!
     const titleEl = document.querySelector(".album_title");
@@ -364,31 +419,22 @@
     // Require real RYM release DOM so Cloudflare / human-verification / error pages NEVER match!
     if (!titleEl || !infoTable) return null;
 
-    const album = getCleanVisibleText(
+    const titleParsed = extractRymPrimaryAndAlt(
       titleEl,
-      ".subtext, .localized_name, .album_artist_small, .by_artist, .album_shortcut, .album_shortcut_wrap, [class*='artist']"
+      ".album_artist_small, .by_artist, .album_shortcut, .album_shortcut_wrap, [class*='artist']"
     );
+    const album = titleParsed.primary;
     if (!album) return null;
-
-    // Extract RYM gray localized/romanized secondary album title (e.g. "Chō o matsu hananoyōni") separately as alias!
-    const altAlbums = [];
-    titleEl.querySelectorAll(".subtext, .localized_name").forEach((sub) => {
-      if (isElementHidden(sub) || sub.closest(".album_artist_small, .by_artist")) return;
-      const t = String(sub.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
-      if (t && t.toLowerCase() !== album.toLowerCase() && !altAlbums.includes(t)) {
-        altAlbums.push(t);
-      }
-    });
+    const altAlbums = titleParsed.alts;
 
     // Strictly read main album artist from .album_info (NEVER global a.artist, which leaks reviews/lists/credits!)
     const artists = [];
     const aliases = [];
     const pushArtistEl = (aEl) => {
       if (!aEl) return;
-      const primary = getCleanVisibleText(aEl, ".subtext, .localized_name");
-      const rawFull = String(aEl.textContent || "").replace(/\s+/g, " ").trim();
-      let mainName = primary || rawFull;
-      // Handle bracketed RYM alt names like "青葉市子 [Ichiko Aoba]"
+      const parsed = extractRymPrimaryAndAlt(aEl);
+      let mainName = parsed.primary || String(aEl.textContent || "").replace(/\s+/g, " ").trim();
+      // Handle bracketed RYM alt names like "青葉市子 [Ichiko Aoba]" / "長谷川白紙 [Hakushi Hasegawa]"
       const br = mainName.match(/^(.+?)\s*\[([^\]]+)\]\s*$/);
       if (br) {
         mainName = br[1].trim();
@@ -396,10 +442,9 @@
         if (alt && !aliases.includes(alt)) aliases.push(alt);
       }
       if (mainName && !artists.includes(mainName)) artists.push(mainName);
-      aEl.querySelectorAll(".subtext, .localized_name").forEach((sub) => {
-        const alt = String(sub.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
+      for (const alt of parsed.alts) {
         if (alt && alt !== mainName && !aliases.includes(alt)) aliases.push(alt);
-      });
+      }
     };
     const infoRows = Array.from(document.querySelectorAll(".album_info tr"));
     for (const tr of infoRows) {
@@ -441,14 +486,9 @@
       if (li.classList.contains("track_header") || li.querySelector(".tracklist_total") || isElementHidden(li)) return;
       const tEl = li.querySelector(".tracklist_title .rendered_text, .tracklist_title");
       if (!tEl) return;
-      let altTitle = "";
-      const subEl = tEl.querySelector(".subtext, .localized_name");
-      if (subEl) {
-        altTitle = String(subEl.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
-      }
-      const tClone = tEl.cloneNode(true);
-      tClone.querySelectorAll(".tracklist_duration, .track_rating_hide, .tracklist_num, .subtext, .localized_name").forEach((n) => n.remove());
-      const title = String(tClone.textContent || "").replace(/\s+/g, " ").trim();
+      const parsedT = extractRymPrimaryAndAlt(tEl, ".tracklist_duration, .track_rating_hide, .tracklist_num");
+      const title = parsedT.primary;
+      const altTitle = parsedT.alts[0] || "";
       if (!title) return;
       const durEl = li.querySelector(".tracklist_duration");
       let durSec = null;
