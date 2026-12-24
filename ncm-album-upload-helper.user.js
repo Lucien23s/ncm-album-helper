@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.80
+// @version      2.0.81
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -54,7 +54,7 @@
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
       const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: "2.0.80" };
+      const info = { version: "2.0.81" };
       targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
       window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
     } catch (_) {}
@@ -734,7 +734,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.80";
+  const SCRIPT_VERSION = "2.0.81";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -11182,7 +11182,12 @@
 
     const recommendedMode = ratio <= threshold ? "stretch" : detectBorderPadMode(img);
     const appliedMode = mode === "auto" ? recommendedMode : mode;
-    const targetSide = Math.max(ow, oh, minSize);
+    const minOrigSide = Math.min(ow, oh);
+    if (appliedMode === "crop" && minOrigSide < 300) {
+      URL.revokeObjectURL(url);
+      throw new Error(`分辨率 ${ow}×${oh} 最短边低于 300px，无法使用强行裁剪`);
+    }
+    const targetSide = appliedMode === "crop" ? Math.max(minOrigSide, minSize) : Math.max(ow, oh, minSize);
 
     const canvas = document.createElement("canvas");
     canvas.width = targetSide;
@@ -11191,7 +11196,13 @@
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
 
-    if (appliedMode === "stretch") {
+    if (appliedMode === "crop") {
+      const sx = Math.floor((ow - minOrigSide) / 2);
+      const sy = Math.floor((oh - minOrigSide) / 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetSide, targetSide);
+      ctx.drawImage(img, sx, sy, minOrigSide, minOrigSide, 0, 0, targetSide, targetSide);
+    } else if (appliedMode === "stretch") {
       ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, targetSide, targetSide);
       ctx.drawImage(img, 0, 0, targetSide, targetSide);
@@ -14755,12 +14766,15 @@
     }
     .processed-box img { width: 100%; height: 100%; object-fit: contain; }
     .mode-btns {
-      display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
-      gap: 5px; margin-top: 12px; width: 100%;
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px; margin-top: 12px; width: 100%;
     }
     .mode-btns .btn {
-      width: 100%; min-width: 0; padding: 5px 4px; font-size: 11.5px; gap: 2px;
+      width: 100%; min-width: 0; padding: 5px 6px; font-size: 11.5px; gap: 3px;
       white-space: nowrap;
+    }
+    .mode-btns .btn:disabled {
+      opacity: 0.45; cursor: not-allowed;
     }
     @container (max-width: 455px) {
       .mode-btns { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
@@ -14960,7 +14974,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.80</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.81</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15279,6 +15293,7 @@
                   <div id="coverModeBtns" class="mode-btns hidden">
                     <button data-mode="auto" type="button" class="btn btn-sm btn-secondary">✨ 自动推荐</button>
                     <button data-mode="stretch" type="button" class="btn btn-sm btn-secondary">↔️ 拉伸 1:1</button>
+                    <button data-mode="crop" type="button" class="btn btn-sm btn-secondary" title="以较短边居中裁剪为 1:1（最短边低于 300px 不可用）">✂️ 强行裁剪</button>
                     <button data-mode="pad_blur" type="button" class="btn btn-sm btn-secondary">🌫 模糊背景</button>
                     <button data-mode="pad_edge" type="button" class="btn btn-sm btn-secondary">🎨 边缘吸色</button>
                     <button data-mode="pad_black" type="button" class="btn btn-sm btn-secondary">⬛ 黑底填充</button>
@@ -18935,12 +18950,21 @@
         state.processedCover = res;
         $("processedCoverBox").innerHTML = `<img src="${res.preview_url}" alt="1:1 成品" />`;
         $("coverModeBtns").classList.remove("hidden");
+        const minOrigSide = Math.min(res.orig_width || 0, res.orig_height || 0);
+        const canCrop = minOrigSide >= 300;
         $("coverModeBtns").querySelectorAll("button").forEach((b) => {
           b.classList.toggle("btn-active", b.dataset.mode === mode);
+          if (b.dataset.mode === "crop") {
+            b.disabled = !canCrop;
+            b.title = canCrop
+              ? "以较短边居中裁剪为 1:1（例：1600×1300 → 1300×1300）"
+              : `原图最短边（${minOrigSide}px）低于 300px，无法使用强行裁剪`;
+          }
         });
         const modeLabel =
           {
             stretch: "拉伸 1:1",
+            crop: "强行裁剪",
             pad_blur: "模糊背景",
             pad_edge: "边缘吸色",
             pad_black: "黑底填充",
@@ -21042,7 +21066,7 @@
 
     $("coverModeBtns").addEventListener("click", (e) => {
       const btn = e.target.closest("button[data-mode]");
-      if (btn && state.selectedCover) selectCover(state.selectedCover, btn.dataset.mode);
+      if (btn && !btn.disabled && state.selectedCover) selectCover(state.selectedCover, btn.dataset.mode);
     });
 
     $("btnClearFinalMeta").addEventListener("click", () => {

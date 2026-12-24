@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.2
+// @version      1.0.3
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -17,7 +17,7 @@
 // @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.2
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.3
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -25,7 +25,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.2";
+  const CHECKER_VERSION = "1.0.3";
   const Core =
     (typeof globalThis !== "undefined" && globalThis.NcmResourceCore) ||
     (typeof window !== "undefined" && window.NcmResourceCore);
@@ -744,10 +744,33 @@
     return `<span class="rc-pill rc-pill-red">灰歌</span>`;
   }
 
-  function renderUploadButtonHtml(info) {
-    if (!isUploadHelperInstalled()) return "";
+  function renderTrackQualityBadge(playability) {
+    if (!playability || playability.status === "grey" || !playability.quality || playability.quality === "无音源") {
+      return `<span style="color:#94a3b8">-</span>`;
+    }
+    const q = playability.quality;
+    let cls = "rc-pill-slate";
+    if (q === "超清母带" || q === "沉浸环绕" || q === "Hi-Res") cls = "rc-pill-purple";
+    else if (q === "SQ 无损") cls = "rc-pill-green";
+    else if (q === "HQ 320k") cls = "rc-pill-blue";
+    return `<span class="rc-pill ${cls}">${escapeHtml(q)}</span>`;
+  }
+
+  function shouldShowUploadButton(stateObj) {
+    if (!isUploadHelperInstalled()) return false;
+    if (!stateObj || stateObj.loading || stateObj.error || !stateObj.result) return false;
+    const matches = Array.isArray(stateObj.result.matches) ? stateObj.result.matches : [];
+    if (!matches.length) return true;
+    // Show upload button only when ALL matched editions have NO playable audio (grey/empty)
+    return matches.every(
+      (m) => !m || !m.playability || (m.playability.playableCount === 0 && m.playability.overallStatus !== "paid")
+    );
+  }
+
+  function renderUploadButtonHtml(info, stateObj) {
+    if (!shouldShowUploadButton(stateObj)) return "";
     const href = buildUploadHelperHandoffUrl(info);
-    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener" class="rc-btn rc-btn-upload" title="已检测到上传助手，点击在新标签打开并自动填入该专辑资料">🚀 去上传助手上传</a>`;
+    return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener" class="rc-btn rc-btn-upload" title="网易云暂无可用音源，点击打开上传助手自动填入资料">🚀 去上传助手上传</a>`;
   }
 
   function renderModalContent(info, stateObj) {
@@ -764,7 +787,7 @@
           <div class="rc-source-name">${escapeHtml((info && info.album) || "未识别到专辑名")}</div>
           <div class="rc-source-sub">${escapeHtml(srcArtists)} · 来源：${escapeHtml((info && info.site) || "-")}${escapeHtml(srcYear)}${escapeHtml(srcTrackCnt)}</div>
         </div>
-        ${renderUploadButtonHtml(info)}
+        ${renderUploadButtonHtml(info, stateObj)}
       </div>`;
 
     if (stateObj.loading) {
@@ -818,6 +841,7 @@
                   <td><span class="rc-pill rc-pill-red">缺失</span></td>
                   <td>-</td>
                   <td>-</td>
+                  <td>-</td>
                 </tr>`;
               }
               const n = pair.ncm;
@@ -833,6 +857,7 @@
                 <td>${sTitle} <span style="color:#94a3b8">(${sDur})</span></td>
                 <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a> <span style="color:#94a3b8">(${nDur})</span></td>
                 <td>${renderTrackStatusBadge(n.playability)}</td>
+                <td>${renderTrackQualityBadge(n.playability)}</td>
                 <td>${srcPill}</td>
                 <td>${playBtn}</td>
               </tr>`;
@@ -852,6 +877,7 @@
                 <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a></td>
                 <td>${Core.formatSec(n.durationSec)}</td>
                 <td>${renderTrackStatusBadge(n.playability)}</td>
+                <td>${renderTrackQualityBadge(n.playability)}</td>
                 <td>${srcPill}</td>
                 <td>${playBtn}</td>
               </tr>`;
@@ -861,8 +887,8 @@
 
         const tableHead =
           align && align.sourceCount > 0
-            ? `<tr><th style="width:32px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:82px;">权限</th><th style="width:52px;">来源</th><th style="width:42px;">播放</th></tr>`
-            : `<tr><th style="width:32px;">#</th><th>网易云曲目</th><th style="width:54px;">时长</th><th style="width:82px;">权限</th><th style="width:52px;">来源</th><th style="width:42px;">播放</th></tr>`;
+            ? `<tr><th style="width:28px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:40px;">播放</th></tr>`
+            : `<tr><th style="width:28px;">#</th><th>网易云曲目</th><th style="width:50px;">时长</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:40px;">播放</th></tr>`;
         const sourcePillCls =
           m.playability.sourceType === "mixed"
             ? "rc-pill-amber"
