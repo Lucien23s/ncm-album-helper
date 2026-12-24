@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.6
+// @version      1.0.7
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -20,7 +20,7 @@
 // @connect      music.163.com
 // @connect      api.discogs.com
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.5
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.6
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -28,7 +28,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.6";
+  const CHECKER_VERSION = "1.0.7";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -366,30 +366,53 @@
 
     const album = getCleanVisibleText(
       titleEl,
-      ".album_artist_small, .by_artist, .album_shortcut, .album_shortcut_wrap, [class*='artist']"
+      ".subtext, .localized_name, .album_artist_small, .by_artist, .album_shortcut, .album_shortcut_wrap, [class*='artist']"
     );
     if (!album) return null;
 
+    // Extract RYM gray localized/romanized secondary album title (e.g. "Chō o matsu hananoyōni") separately as alias!
+    const altAlbums = [];
+    titleEl.querySelectorAll(".subtext, .localized_name").forEach((sub) => {
+      if (isElementHidden(sub) || sub.closest(".album_artist_small, .by_artist")) return;
+      const t = String(sub.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
+      if (t && t.toLowerCase() !== album.toLowerCase() && !altAlbums.includes(t)) {
+        altAlbums.push(t);
+      }
+    });
+
     // Strictly read main album artist from .album_info (NEVER global a.artist, which leaks reviews/lists/credits!)
     const artists = [];
-    const pushArtist = (raw) => {
-      const n = String(raw || "").replace(/\s+/g, " ").trim();
-      if (n && !artists.includes(n)) artists.push(n);
+    const aliases = [];
+    const pushArtistEl = (aEl) => {
+      if (!aEl) return;
+      const primary = getCleanVisibleText(aEl, ".subtext, .localized_name");
+      const rawFull = String(aEl.textContent || "").replace(/\s+/g, " ").trim();
+      let mainName = primary || rawFull;
+      // Handle bracketed RYM alt names like "青葉市子 [Ichiko Aoba]"
+      const br = mainName.match(/^(.+?)\s*\[([^\]]+)\]\s*$/);
+      if (br) {
+        mainName = br[1].trim();
+        const alt = br[2].trim();
+        if (alt && !aliases.includes(alt)) aliases.push(alt);
+      }
+      if (mainName && !artists.includes(mainName)) artists.push(mainName);
+      aEl.querySelectorAll(".subtext, .localized_name").forEach((sub) => {
+        const alt = String(sub.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
+        if (alt && alt !== mainName && !aliases.includes(alt)) aliases.push(alt);
+      });
     };
     const infoRows = Array.from(document.querySelectorAll(".album_info tr"));
     for (const tr of infoRows) {
       const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "").trim();
       if (/^Artist$/i.test(th)) {
-        tr.querySelectorAll("td a.artist").forEach((a) => pushArtist(a.textContent));
+        tr.querySelectorAll("td a.artist").forEach(pushArtistEl);
       }
     }
     if (!artists.length) {
-      document.querySelectorAll('.album_info [itemprop="byArtist"] a.artist, .album_info a.artist').forEach((a) => {
-        pushArtist(a.textContent);
-      });
+      document.querySelectorAll('.album_info [itemprop="byArtist"] a.artist, .album_info a.artist').forEach(pushArtistEl);
     }
     if (!artists.length) {
-      document.querySelectorAll(".album_artist_small a.artist").forEach((a) => pushArtist(a.textContent));
+      document.querySelectorAll(".album_artist_small a.artist").forEach(pushArtistEl);
     }
 
     let year = "";
@@ -418,8 +441,13 @@
       if (li.classList.contains("track_header") || li.querySelector(".tracklist_total") || isElementHidden(li)) return;
       const tEl = li.querySelector(".tracklist_title .rendered_text, .tracklist_title");
       if (!tEl) return;
+      let altTitle = "";
+      const subEl = tEl.querySelector(".subtext, .localized_name");
+      if (subEl) {
+        altTitle = String(subEl.textContent || "").replace(/^\s*\[|\s*\]\s*$/g, "").replace(/\s+/g, " ").trim();
+      }
       const tClone = tEl.cloneNode(true);
-      tClone.querySelectorAll(".tracklist_duration, .track_rating_hide, .tracklist_num").forEach((n) => n.remove());
+      tClone.querySelectorAll(".tracklist_duration, .track_rating_hide, .tracklist_num, .subtext, .localized_name").forEach((n) => n.remove());
       const title = String(tClone.textContent || "").replace(/\s+/g, " ").trim();
       if (!title) return;
       const durEl = li.querySelector(".tracklist_duration");
@@ -428,7 +456,7 @@
         const inSec = durEl.getAttribute("data-inseconds");
         durSec = inSec && /^\d+$/.test(inSec) ? parseInt(inSec, 10) : Core.parseDurationToSec(durEl.textContent);
       }
-      tracks.push({ title, durationSec: durSec });
+      tracks.push({ title, altTitle, durationSec: durSec });
     });
 
     // Collect Credits container (also detect section headed by "Credits" if RYM changes wrapper class names)
@@ -459,7 +487,9 @@
       site: "RYM",
       url: location.href,
       album,
+      altAlbums,
       artists,
+      aliases,
       creditArtists,
       year,
       tracks,
@@ -1214,10 +1244,14 @@
     const srcYear = info && info.year ? ` · ${Core.foldDiacritics(String(info.year)).match(/\d{4}/)?.[0] || info.year}` : "";
     const srcTrackCnt = info && info.tracks ? ` · ${info.tracks.length} 首曲目` : "";
 
+    const altAlbHtml =
+      info && info.altAlbums && info.altAlbums.length
+        ? ` <span style="font-weight:500;color:#64748b;font-size:12.5px;">(${escapeHtml(info.altAlbums[0])})</span>`
+        : "";
     const sourceHtml = `
       <div class="rc-source-box">
         <div class="rc-source-meta">
-          <div class="rc-source-name">${escapeHtml((info && info.album) || "未识别到专辑名")}</div>
+          <div class="rc-source-name">${escapeHtml((info && info.album) || "未识别到专辑名")}${altAlbHtml}</div>
           <div class="rc-source-sub">${escapeHtml(srcArtists)} · 来源：${escapeHtml((info && info.site) || "-")}${escapeHtml(srcYear)}${escapeHtml(srcTrackCnt)}</div>
         </div>
         ${renderUploadButtonHtml(info, stateObj)}
@@ -1446,7 +1480,9 @@
     try {
       const res = await engine.detectAlbumResources({
         album: info.album,
+        altAlbums: info.altAlbums || [],
         artists: info.artists,
+        aliases: info.aliases || [],
         creditArtists: info.creditArtists || [],
         discogsArtistId: info.discogsArtistId || "",
         discogsToken: checkerSettings.discogsToken || "",
