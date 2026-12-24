@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.1.2
+// @version      1.2.0
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、官方222语种/26曲风、①②③④格式规范化与标点检测、1:1封面处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -48,7 +48,7 @@
 // @connect      music.163.com
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.1.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.0
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.1.1
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
@@ -60,7 +60,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.1.2";
+      : "1.2.0";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
   // ONLY announce presence for NCM Resource Checker and exit immediately (<0.1ms).
@@ -152,6 +152,88 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  }
+
+  function truncateTabText(str, maxLen = 22) {
+    const s = String(str || "").replace(/\s+/g, " ").trim();
+    if (!s) return "";
+    return s.length > maxLen ? `${s.slice(0, Math.max(1, maxLen - 1))}…` : s;
+  }
+
+  function formatTrackTag(disc, trackNo, fallbackIdx = 0) {
+    const no = Number(trackNo) > 0 ? Number(trackNo) : Number(fallbackIdx) + 1;
+    const pad = String(no).padStart(2, "0");
+    return Number(disc) > 1 ? `D${Number(disc)}-${pad}` : `#${pad}`;
+  }
+
+  function createTabTitleController(uiDoc) {
+    const targetDoc = uiDoc || document;
+    let desiredTitle = "";
+    let applying = false;
+    let observer = null;
+    let guardTimer = null;
+
+    function ensureTitleEl() {
+      let el = targetDoc.querySelector("title");
+      if (!el && targetDoc.head) {
+        el = targetDoc.createElement("title");
+        targetDoc.head.appendChild(el);
+      }
+      return el;
+    }
+
+    function applyNow() {
+      if (!desiredTitle) return;
+      if (targetDoc.title === desiredTitle) return;
+      applying = true;
+      try {
+        targetDoc.title = desiredTitle;
+      } catch (_) {}
+      applying = false;
+    }
+
+    function attachGuards() {
+      if (!observer) {
+        try {
+          const titleEl = ensureTitleEl();
+          if (titleEl && typeof MutationObserver === "function") {
+            observer = new MutationObserver(() => {
+              if (!applying && desiredTitle && targetDoc.title !== desiredTitle) applyNow();
+            });
+            observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+          }
+        } catch (_) {}
+      }
+      if (!guardTimer) {
+        guardTimer = setInterval(() => {
+          if (desiredTitle && targetDoc.title !== desiredTitle) applyNow();
+        }, 1200);
+      }
+    }
+
+    return {
+      set(title) {
+        const clean = String(title || "").replace(/\s+/g, " ").trim();
+        if (!clean) return;
+        desiredTitle = clean;
+        attachGuards();
+        applyNow();
+      },
+      get() {
+        return desiredTitle;
+      },
+      destroy() {
+        desiredTitle = "";
+        if (observer) {
+          try { observer.disconnect(); } catch (_) {}
+          observer = null;
+        }
+        if (guardTimer) {
+          clearInterval(guardTimer);
+          guardTimer = null;
+        }
+      },
+    };
   }
 
   function compareSemver(a, b) {
@@ -1477,22 +1559,65 @@
     const urlJobId = getUrlParam("ncmSwJob");
     const job = loadActiveJob();
     const isFreshJob = job && Date.now() - Number(job.createdAt || 0) < 6 * 3600 * 1000;
-    if (!songId || !isFreshJob || (job.status !== "running" && job.status !== "paused")) {
+    const matchedTaskIdx =
+      songId && isFreshJob ? job.tasks.findIndex((t) => String(t.songId) === String(songId)) : -1;
+    const matchedTask = matchedTaskIdx >= 0 ? job.tasks[matchedTaskIdx] : null;
+
+    const shouldRunWorker =
+      !!matchedTask &&
+      (job.status === "running" || job.status === "paused") &&
+      matchedTask.status !== "submitted" &&
+      matchedTask.status !== "skipped" &&
+      (!urlJobId || urlJobId === job.jobId) &&
+      (!!urlJobId || (job.status === "running" && matchedTask.status === "active"));
+
+    if (shouldRunWorker) {
+      runSongWorkerMode(job, matchedTaskIdx);
       return;
     }
-    const taskIdx = job.tasks.findIndex((t) => String(t.songId) === String(songId));
-    if (taskIdx < 0) return;
-    const task = job.tasks[taskIdx];
-    if (task.status === "submitted" || task.status === "skipped") return;
-    if (urlJobId && urlJobId !== job.jobId) return;
-    if (!urlJobId && (job.status !== "running" || task.status !== "active")) return;
 
-    runSongWorkerMode(job, taskIdx);
+    // Even when a /wiki/song tab is opened manually or refreshed after completion,
+    // reflect track number & song name in the browser tab title instead of generic "网易云音乐".
+    if (songId) {
+      const { uiDoc } = getUiContext();
+      const passiveTitle = createTabTitleController(uiDoc);
+      window.addEventListener("pagehide", () => passiveTitle.destroy());
+      window.addEventListener("beforeunload", () => passiveTitle.destroy());
+      (async () => {
+        if (matchedTask) {
+          const tTag = formatTrackTag(matchedTask.disc, matchedTask.trackNo, matchedTaskIdx);
+          const sName = truncateTabText(matchedTask.origName || `单曲${songId}`, 22);
+          const qTag = `${matchedTaskIdx + 1}/${job.tasks.length}`;
+          const prefix =
+            matchedTask.status === "submitted"
+              ? "✅完成"
+              : matchedTask.status === "skipped"
+              ? "⏭已跳过"
+              : matchedTask.status === "error"
+              ? "❌异常"
+              : "🎵单曲";
+          passiveTitle.set(`${prefix} ${tTag} ${sName} (${qTag})`);
+          return;
+        }
+        const ok = await waitForCondition(() => {
+          const box = getFieldContainerByIdOrLabel("f-songName", "歌曲名");
+          const inp = box && box.querySelector("input");
+          return inp && String(inp.value || "").trim().length > 0;
+        }, 8000, 250);
+        if (ok) {
+          const box = getFieldContainerByIdOrLabel("f-songName", "歌曲名");
+          const inp = box && box.querySelector("input");
+          const songName = truncateTabText(inp ? inp.value : "", 24);
+          if (songName) passiveTitle.set(`🎵单曲 · ${songName}`);
+        }
+      })();
+    }
     return;
   }
 
   async function runSongWorkerMode(initialJob, taskIdx) {
     const { uiDoc, uiWin } = getUiContext();
+    const tabTitle = createTabTitleController(uiDoc);
     let aborted = false;
     let paused = initialJob.status === "paused";
     const blobWaiters = new Map();
@@ -1507,6 +1632,13 @@
 
     const task = initialJob.tasks[taskIdx];
     const total = initialJob.tasks.length;
+    const trackTag = formatTrackTag(task.disc, task.trackNo, taskIdx);
+    const qTag = `${taskIdx + 1}/${total}`;
+    const shortSongName = truncateTabText(task.origName || `单曲${task.songId}`, 22);
+    const setWorkerTabState = (prefix) => {
+      tabTitle.set(`${prefix} ${trackTag} ${shortSongName} (${qTag})`);
+    };
+    tabTitle.set(`⏳[${qTag}] ${trackTag} ${shortSongName}`);
     shadow.innerHTML = `
       <style>
         :host { all: initial; }
@@ -1595,12 +1727,15 @@
       if (msg.type === "job_stop") {
         aborted = true;
         shield.setActive(false);
+        setWorkerTabState("⏹已停止");
         updateHud("⏹ 批量队列已停止", "任务已终止，当前页面保持不动。", "warn");
       } else if (msg.type === "job_pause") {
         paused = true;
+        setWorkerTabState("⏸已暂停");
         updateHud("⏸ 批量队列已暂停", "可点击继续或手动操作当前页面。", "warn");
       } else if (msg.type === "job_resume") {
         paused = false;
+        tabTitle.set(`⚙️[${qTag}] ${trackTag} ${shortSongName}`);
       } else if (msg.type === "file_blob_ready" && msg.reqId && blobWaiters.has(msg.reqId)) {
         const resolve = blobWaiters.get(msg.reqId);
         blobWaiters.delete(msg.reqId);
@@ -1608,13 +1743,20 @@
       }
     });
 
-    function appendLog(line, pct = null) {
+    function appendLog(line, pct = null, extra = null) {
       const ts = new Date().toTimeString().slice(0, 8);
       hudLog.textContent += `[${ts}] ${line}\n`;
       hudLog.scrollTop = hudLog.scrollHeight;
       hudSub.textContent = line;
       if (pct !== null) hudBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
-      ipc.postMessage({ type: "worker_progress", jobId: initialJob.jobId, taskIdx, songId: task.songId, message: line });
+      ipc.postMessage({
+        type: "worker_progress",
+        jobId: initialJob.jobId,
+        taskIdx,
+        songId: task.songId,
+        message: line,
+        ...(extra || {}),
+      });
     }
 
     function updateHud(title, sub, tone = "") {
@@ -1654,6 +1796,7 @@
     shadow.getElementById("btnStopJob").addEventListener("click", () => {
       aborted = true;
       shield.setActive(false);
+      setWorkerTabState("⏹已停止");
       const cur = loadActiveJob();
       if (cur && cur.jobId === initialJob.jobId) {
         cur.status = "stopped";
@@ -1665,12 +1808,14 @@
 
     shadow.getElementById("btnNextSkip").addEventListener("click", () => {
       aborted = true;
+      setWorkerTabState("⏭已跳过");
       reportTaskResult("skipped", "用户手动跳过", false);
       updateHud("⏭ 已跳过本首", "正在通知主控页打开下一首...", "warn");
     });
 
     window.addEventListener("pagehide", () => {
       shield.setActive(false);
+      tabTitle.destroy();
       try { host.remove(); } catch (_) {}
       try { ipc.close(); } catch (_) {}
     });
@@ -1719,6 +1864,7 @@
       if (!ready) {
         const bodyTxt = String((document.body && document.body.innerText) || "");
         if (/暂无权限|不能修改|无法修改|报错|不存在/.test(bodyTxt)) {
+          setWorkerTabState("❌无权限");
           updateHud("⚠️ 本首无修改权限", "网易云提示当前单曲不可修改，请检查页面提示。", "err");
           reportTaskResult("error", "页面提示无修改权限或不可编辑");
           return;
@@ -1729,11 +1875,13 @@
       if (aborted) return;
 
       while (paused && !aborted) {
+        setWorkerTabState("⏸已暂停");
         await sleep(300);
       }
       if (aborted) return;
 
       shield.setActive(true);
+      tabTitle.set(`⚙️[${qTag}] ${trackTag} ${shortSongName}`);
       const ch = task.changes || {};
       let appliedCount = 0;
       const warnings = [];
@@ -1870,7 +2018,8 @@
                 } else {
                   const errsBefore = new Set(getVisibleAntErrors());
                   injectFileToInput(fileInput, audioFile);
-                  appendLog(`开始上传音频：${audioFile.name} (${Eng.formatBytes(audioFile.size)})`, 76);
+                  setWorkerTabState("⬆️0%");
+                  appendLog(`开始上传音频：${audioFile.name} (${Eng.formatBytes(audioFile.size)})`, 76, { uploadPct: 0 });
 
                   const uploadDeadline = Date.now() + 10 * 60 * 1000;
                   let lastPctText = "";
@@ -1887,7 +2036,8 @@
                     if (pm && btnTxt !== lastPctText) {
                       lastPctText = btnTxt;
                       const pctNum = parseInt(pm[1], 10) || 0;
-                      appendLog(`正在上传音频：${btnTxt}`, 76 + Math.round((pctNum / 100) * 16));
+                      setWorkerTabState(`⬆️${pctNum}%`);
+                      appendLog(`正在上传音频：${btnTxt}`, 76 + Math.round((pctNum / 100) * 16), { uploadPct: pctNum });
                     }
                     const freshErr = getVisibleAntErrors().find((e) => !errsBefore.has(e));
                     if (freshErr && /失败|小于500M|不支持/.test(freshErr)) {
@@ -1900,7 +2050,8 @@
 
                   if (uploadedOk) {
                     appliedCount++;
-                    appendLog("✅ 新音频上传完成！", 92);
+                    setWorkerTabState("⬆️100%");
+                    appendLog("✅ 新音频上传完成！", 92, { uploadPct: 100 });
                   } else if (!aborted) {
                     warnings.push(`音频上传未完成：${uploadErrMsg || "等待超时"}`);
                   }
@@ -1919,6 +2070,7 @@
 
       if (appliedCount === 0 && warnings.length) {
         const msg = warnings.join("；");
+        setWorkerTabState("❌异常");
         updateHud("⚠️ 本首无可填项 / 遇到锁定", msg, "err");
         appendLog(`跳过或需人工查看：${msg}`, 100);
         playDoneBeep();
@@ -1932,6 +2084,7 @@
       if (submitBtn) submitBtn.scrollIntoView({ block: "center" });
 
       if (initialJob.autoSubmit && warnings.length === 0 && submitBtn && !submitBtn.disabled) {
+        setWorkerTabState("🚀提交中");
         appendLog("全自动模式：正在点击「提交审核」...", 97);
         const errsBeforeSubmit = new Set(getVisibleAntErrors());
         submitBtn.click();
@@ -1944,12 +2097,14 @@
         }, 18000, 250);
 
         if (submitResult && submitResult.ok) {
+          setWorkerTabState("✅完成");
           updateHud(`✅ 已提交成功 (${taskIdx + 1}/${total})`, "即将自动关闭此页并继续下一首...", "ok");
           appendLog("已检测到「提交成功」弹窗，正在切向下一首...", 100);
           reportTaskResult("submitted", "已自动提交审核", true);
           return;
         }
         const errTxt = (submitResult && submitResult.err) || "点击提交后未检测到成功弹窗，请手动核对";
+        setWorkerTabState("❌异常");
         updateHud("⚠️ 自动提交遇到提示，已暂停", errTxt, "err");
         appendLog(`自动提交暂停：${errTxt}`, 98);
         playDoneBeep();
@@ -1958,6 +2113,7 @@
       }
 
       playDoneBeep();
+      setWorkerTabState(warnings.length ? "🟠需核对" : "🟡待提交");
       updateHud(
         `✅ 已填表完成 (${taskIdx + 1}/${total})`,
         warnings.length
@@ -1976,17 +2132,20 @@
       shadow.getElementById("btnManualDoneNext").addEventListener("click", () => {
         if (finishedManual) return;
         finishedManual = true;
+        setWorkerTabState("✅完成");
         reportTaskResult("submitted", "用户确认继续下一首", false);
         updateHud("✅ 已切换下一首", "可关闭此页或等待下一首打开。", "ok");
       });
       shadow.getElementById("btnNextSkip2").addEventListener("click", () => {
         if (finishedManual) return;
         finishedManual = true;
+        setWorkerTabState("⏭已跳过");
         reportTaskResult("skipped", "用户手动跳过", false);
         updateHud("⏭ 已跳过本首", "正在通知主控页打开下一首...", "warn");
       });
       shadow.getElementById("btnStopJob2").addEventListener("click", () => {
         finishedManual = true;
+        setWorkerTabState("⏹已停止");
         const cur = loadActiveJob();
         if (cur && cur.jobId === initialJob.jobId) {
           cur.status = "stopped";
@@ -2004,12 +2163,14 @@
         if (isSubmitSuccessModalVisible()) {
           finishedManual = true;
           clearInterval(watchTimer);
+          setWorkerTabState("✅完成");
           updateHud(`🎉 提交成功 (${taskIdx + 1}/${total})`, "已自动通知主控页继续打开下一首！", "ok");
           reportTaskResult("submitted", "用户已提交审核", false);
         }
       }, 450);
     } catch (err) {
       shield.setActive(false);
+      setWorkerTabState("❌异常");
       const msg = (err && err.message) || "执行异常";
       updateHud("❌ 本首执行出错", msg, "err");
       appendLog(`异常：${msg}`);
@@ -2576,6 +2737,7 @@
 
   function mountAlbumCoordinator() {
     const { uiDoc, uiWin } = getUiContext();
+    const albumTabTitle = createTabTitleController(uiDoc);
 
     const hostId = "ncm-sw-album-host";
     const old = uiDoc.getElementById(hostId);
@@ -3239,6 +3401,29 @@
       }
     }
 
+    function getShortAlbumLabel() {
+      const n = (state.origAlbum && state.origAlbum.name) || "";
+      if (n) return truncateTabText(n, 20);
+      const box = getFieldContainerByIdOrLabel("f-albumName", "专辑名");
+      const inp = box && box.querySelector("input");
+      const domName = inp ? String(inp.value || "").trim() : "";
+      return truncateTabText(domName || `专辑#${albumId}`, 20);
+    }
+
+    function setAlbumTabState(prefix, detail = "") {
+      const alb = getShortAlbumLabel();
+      albumTabTitle.set(detail ? `${prefix} ${detail} · ${alb}` : `${prefix} · ${alb}`);
+    }
+
+    // Immediately identify this album workbench tab even before the user opens the modal
+    waitForCondition(() => {
+      const box = getFieldContainerByIdOrLabel("f-albumName", "专辑名");
+      const inp = box && box.querySelector("input");
+      return inp && String(inp.value || "").trim().length > 0;
+    }, 6000, 220).then(() => {
+      if (!albumTabTitle.get()) setAlbumTabState("📋换源");
+    });
+
     function updateFabBadge(text = "") {
       const b = $("swFabBadge");
       if (!b) return;
@@ -3429,6 +3614,9 @@
 
       renderAll();
       checkExistingUnfinishedJob();
+      const curJob = loadActiveJob();
+      const isActiveHere = curJob && String(curJob.albumId) === String(albumId) && curJob.status === "running";
+      if (!isActiveHere) setAlbumTabState("📋换源");
     }
 
     // =========================================================================
@@ -4654,6 +4842,7 @@
       $("swOverlay").classList.add("hidden");
       shield.setActive(true);
       activeLogFn = logBatch;
+      setAlbumTabState("⚙️填专辑");
       logBatch(`开始填入当前专辑页修改（共 ${diff.changedLabels.length} 项：${diff.changedLabels.join("、")}）...`);
 
       try {
@@ -4706,9 +4895,11 @@
 
         const submitBtn = findSubmitReviewButton();
         if (submitBtn) submitBtn.scrollIntoView({ block: "center" });
+        setAlbumTabState("🟡专辑待提交");
         logBatch("✅ 当前专辑页已填表完成！已停在【提交审核】前，请核对后手动提交。");
         playDoneBeep();
       } catch (e) {
+        setAlbumTabState("❌专辑异常");
         logBatch(`❌ 专辑页填表异常：${e.message}`);
       } finally {
         shield.setActive(false);
@@ -4745,15 +4936,26 @@
           draft.batchMsg = "正在执行";
           renderSongTable();
         }
+        const tTag = task ? formatTrackTag(task.disc, task.trackNo, msg.taskIdx) : `#${msg.taskIdx + 1}`;
+        const sName = truncateTabText((task && task.origName) || "", 18);
+        setAlbumTabState(`🔄${msg.taskIdx + 1}/${job.tasks.length}`, `${tTag} ${sName}`);
         updateFabBadge(`进行中 ${msg.taskIdx + 1}/${job.tasks.length}`);
         logBatch(`[${msg.taskIdx + 1}/${job.tasks.length}] 已打开单曲页：${task.origName}`);
       } else if (msg.type === "worker_progress") {
         $("batchConsoleTitle").textContent = `执行中 [${msg.taskIdx + 1}/${job.tasks.length}] ${task ? task.origName : ""} — ${msg.message || ""}`;
+        if (typeof msg.uploadPct === "number" && Number.isFinite(msg.uploadPct)) {
+          const tTag = task ? formatTrackTag(task.disc, task.trackNo, msg.taskIdx) : `#${msg.taskIdx + 1}`;
+          const sName = truncateTabText((task && task.origName) || "", 16);
+          setAlbumTabState(`⬆️${msg.uploadPct}% (${msg.taskIdx + 1}/${job.tasks.length})`, `${tTag} ${sName}`);
+        }
       } else if (msg.type === "worker_awaiting_confirm") {
         if (draft) {
           draft.batchStatus = "awaiting_confirm";
           renderSongTable();
         }
+        const tTag = task ? formatTrackTag(task.disc, task.trackNo, msg.taskIdx) : `#${msg.taskIdx + 1}`;
+        const sName = truncateTabText((task && task.origName) || "", 16);
+        setAlbumTabState(`🟡待提交(${msg.taskIdx + 1}/${job.tasks.length})`, `${tTag} ${sName}`);
         logBatch(`[${msg.taskIdx + 1}/${job.tasks.length}] ${task.origName} 已填完并上传，等待你在单曲页点击「提交审核」...`);
       } else if (msg.type === "worker_done") {
         if (draft) {
@@ -4772,6 +4974,9 @@
         if (msg.status === "error" && job.autoSubmit) {
           job.status = "paused";
           saveActiveJob(job);
+          const tTag = task ? formatTrackTag(task.disc, task.trackNo, msg.taskIdx) : `#${msg.taskIdx + 1}`;
+          const sName = truncateTabText((task && task.origName) || "", 16);
+          setAlbumTabState(`❌异常暂停(${msg.taskIdx + 1}/${job.tasks.length})`, `${tTag} ${sName}`);
           updateFabBadge("已暂停");
           $("batchConsoleTitle").textContent = `⏸ 队列因错误已暂停（第 ${msg.taskIdx + 1}/${job.tasks.length} 首）`;
           logBatch("⚠️ 全自动模式遇到错误或字段锁定，已自动暂停并保留该单曲页供你查看。处理后可点「跳过当前首」或「重试当前首」。");
@@ -4788,6 +4993,8 @@
         } else {
           job.status = "completed";
           saveActiveJob(job);
+          const okCnt = job.tasks.filter((t) => t.status === "submitted").length;
+          setAlbumTabState(okCnt === job.tasks.length ? `✅换源完成(${job.tasks.length}首)` : `✅完成(${okCnt}/${job.tasks.length})`);
           updateFabBadge("");
           $("batchConsoleTitle").textContent = `🎉 批量任务全部完成（共 ${job.tasks.length} 首）`;
           logBatch("🎉 全部选中单曲已处理完成！");
@@ -4796,6 +5003,8 @@
         }
       } else if (msg.type === "job_stop") {
         clearTimeout(state.batchOpeningTimer);
+        const doneCnt = job.tasks.filter((t) => t.status === "submitted" || t.status === "skipped").length;
+        setAlbumTabState(`⏹已停止(${doneCnt}/${job.tasks.length})`);
         updateFabBadge("");
         $("batchConsoleTitle").textContent = "⏹ 队列已停止";
         logBatch("⏹ 批量队列已停止。");
@@ -4812,6 +5021,8 @@
       saveActiveJob(fresh);
 
       const url = `https://music.163.com/#/wiki/song?songId=${encodeURIComponent(t.songId)}&ncmSwJob=${encodeURIComponent(fresh.jobId)}`;
+      const tTag = formatTrackTag(t.disc, t.trackNo, idx);
+      setAlbumTabState(`🔄${idx + 1}/${fresh.tasks.length}`, `${tTag} ${truncateTabText(t.origName, 18)}`);
       logBatch(`正在打开第 ${idx + 1}/${fresh.tasks.length} 首单曲页：${t.origName} (#${t.songId})...`);
       $("batchConsoleTitle").textContent = `正在处理 [${idx + 1}/${fresh.tasks.length}] ${t.origName}`;
       updateFabBadge(`${idx + 1}/${fresh.tasks.length}`);
@@ -5781,11 +5992,16 @@
         job.status = "running";
         saveActiveJob(job);
         $("btnBatchPause").textContent = "⏸ 暂停";
+        const curTask = job.tasks[job.currentIdx || 0];
+        const tTag = curTask ? formatTrackTag(curTask.disc, curTask.trackNo, job.currentIdx || 0) : "";
+        setAlbumTabState(`🔄${(job.currentIdx || 0) + 1}/${job.tasks.length}`, curTask ? `${tTag} ${truncateTabText(curTask.origName, 16)}` : "");
         ipc.postMessage({ type: "job_resume", jobId: job.jobId });
         logBatch("▶ 队列已继续。");
       } else {
         job.status = "paused";
         saveActiveJob(job);
+        const doneCnt = job.tasks.filter((t) => t.status === "submitted" || t.status === "skipped").length;
+        setAlbumTabState(`⏸暂停(${doneCnt}/${job.tasks.length})`);
         $("btnBatchPause").textContent = "▶ 继续";
         ipc.postMessage({ type: "job_pause", jobId: job.jobId });
         logBatch("⏸ 队列已暂停。");
@@ -5811,6 +6027,8 @@
       saveActiveJob(job);
       if (nextIdx >= 0) openNextWorkerTask(job, nextIdx);
       else {
+        const okCnt = job.tasks.filter((t) => t.status === "submitted").length;
+        setAlbumTabState(`✅完成(${okCnt}/${job.tasks.length})`);
         updateFabBadge("");
         logBatch("队列已全部结束。");
       }
@@ -5821,6 +6039,8 @@
       if (job) {
         job.status = "stopped";
         saveActiveJob(job);
+        const doneCnt = job.tasks.filter((t) => t.status === "submitted" || t.status === "skipped").length;
+        setAlbumTabState(`⏹已停止(${doneCnt}/${job.tasks.length})`);
         ipc.postMessage({ type: "job_stop", jobId: job.jobId });
       }
       updateFabBadge("");
@@ -6000,6 +6220,7 @@
 
     const cleanup = () => {
       shield.setActive(false);
+      albumTabTitle.destroy();
       clearTimeout(state.batchOpeningTimer);
       try { ipc.close(); } catch (_) {}
       try { host.remove(); } catch (_) {}

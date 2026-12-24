@@ -8,8 +8,8 @@
 [![Browser](https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://www.tampermonkey.net/)
 [![Userscript](https://img.shields.io/badge/Engine-Tampermonkey%20%7C%20Violentmonkey-00485B?style=flat-square&logo=tampermonkey&logoColor=white)](https://www.tampermonkey.net/)
 [![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.0.84-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
-[![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.1.2-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
-[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.1.2-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
+[![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.2.0-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
+[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.2.0-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
 
 </div>
 
@@ -27,8 +27,8 @@
 | 脚本模块 | 适用场景与生效页面 | 版本 | 一键安装 |
 | :--- | :--- | :---: | :---: |
 | **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.0.84` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
-| **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.1.2` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
-| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 批改资料**<br>网易云「专辑/单曲资料修改」页 | `v1.1.2` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
+| **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.2.0` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
+| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 批改资料**<br>网易云「专辑/单曲资料修改」页 | `v1.2.0` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
 
 > [!TIP]
 > **组合联动规则（不装多余脚本，绝不出现多余按钮）**
@@ -87,7 +87,7 @@
 - **单曲艺人前置 + 批量快捷工具**：单曲表中直接呈现并可编辑每首单曲的歌名、**单曲艺人**、当前音质状态与待替换的本地音频；展开可改副标题、翻译名、发行时间、语种、原/翻唱与词曲编；支持一键定位所有低音质/无音源单曲及批量套用语种、原/翻唱与发行时间。
 - **跨标签页自动换源执行队列**：一键将勾选的单曲加入任务队列，自动依次打开对应单曲修改页完成上传与填表：
   - **半自动审核模式（默认）**：每首自动填完后停在提交按钮前，你核对并点击「提交审核」后自动继续下一首。
-  - **全自动连续提交模式**：适合大批量纯无损升级，自动填表并连续推进队列，实时在主控台与悬浮 HUD 展示进度并支持随时暂停 / 跳过 / 停止。
+  - **全自动连续提交模式**：适合大批量纯无损升级，自动填表并连续推进队列，实时在主控台、悬浮 HUD 与**浏览器标签页动态标题**（如 `⬆️64% #03 歌名` / `🟡待提交` / `✅完成` / `❌异常`）同步状态，并支持随时暂停 / 跳过 / 停止。
 
 ---
 
@@ -99,7 +99,7 @@
 | 常见痛点 | 本套件的解决策略 |
 | :--- | :--- |
 | **搜索词权重偏移与字数截断**<br>搜「艺人 - 专辑名」常被艺人的其他热门专辑淹没，长标题还会被截断 | 采用**多策略并发查询**（专辑名检索 + 艺人与专辑拆分组合 + 代表性单曲反搜 + 艺人作品集拉取），避免单一关键词盲区。 |
-| **跨语种、特殊字母与化名差异**<br>日文假名 vs 罗马音、带重音字母（如 `Ø` / `é`）、艺人化名与成员页归属混乱 | 内置**日文假名 ↔ 罗马音双向补搜**、重音字母折叠、去再版噪音词，以及 Discogs 化名与成员列表反查。 |
+| **跨语种、特殊字母与化名差异**<br>日文假名 vs 罗马音、中/日/英/俄/韩译名不同、带重音字母（如 `Ø` / `é`）、艺人化名与成员归属混乱 | 内置**日文假名 ↔ 罗马音双向补搜**、重音字母折叠、去再版噪音词，并在常规未命中时自动触发 **MusicBrainz 零密钥跨语种别名与人物/成员关系补搜**（如 `Hakushi Hasegawa` ↔ `長谷川白紙`、`Molchat Doma` ↔ `Молчат Дома`、`Ø` → `Mika Vainio`），配合 Discogs 化名反查。 |
 | **同名短词与敏感词屏蔽**<br>如 `So - So`、单字母曲目极易撞名；含 `Jesus` / `Fuck` 等词会被搜索屏蔽 | 自动识别极高重名场景避免瞎匹配；遇到易被和谐词自动脱敏回退检索，并用**逐首曲目名 + 时长对齐**二次验证，杜绝错认。 |
 | **外站反爬与网易云查询限流**<br>频繁请求 RYM/AOTY 易触发封禁，连查网易云易吃风控 | 在 RYM / AOTY **零额外页面请求**（纯读取已加载页面，自动避开人机验证页）；对网易云内置缓存与限流冷却退避保护。 |
 
@@ -111,6 +111,7 @@
 | **填表过程误触打断 & 重跑重复传音频** | 自动填表期间启用**键鼠双防误触遮罩**（拦截人工误操作且不影响脚本自身）；支持**断点续传识别已传曲目**，中断后继续不会把已上传的歌曲再传一遍。 |
 | **单曲 500MB 硬限 & 非无损混入** | 本地导入阶段即时识别超限音频与有损格式并标红提醒，填表前对超限文件硬拦截，避免白忙一场。 |
 | **专辑与单曲修改页完全割裂**<br>换 20 首歌的音源需要手动点开 20 个单曲页面逐一上传 | 自动换源助手将整张专辑的所有单曲汇总在同一个工作台，编排好替换音频与资料后，由**跨标签页队列自动接力**逐首完成填表。 |
+| **多标签页同时换源全部显示「网易云音乐」**<br>批量打开多个单曲修改页挂机时分不清哪首传到多少、哪首卡住了 | 为专辑主控页与每个单曲页注入**浏览器标签页动态状态标题**（且防止页面切回原标题），前置展示上传百分比、待提交/完成/异常图标与曲目序号歌名，窄标签也能一眼看清。 |
 | **官方 222 语种与 26 曲风难以手动翻找** | 完整同步网易云官方词库，提供带搜索与分类标签的语种弹窗、紧凑型曲风下拉，并自动展开树形菜单与滚动定位完成精准勾选。 |
 
 ### 3. 治理多平台元数据的「脏数据陷阱」

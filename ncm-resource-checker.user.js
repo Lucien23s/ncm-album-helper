@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.1.2
+// @version      1.2.0
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -22,8 +22,9 @@
 // @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
+// @connect      musicbrainz.org
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.1.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.0
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -34,7 +35,7 @@
   const CHECKER_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.1.2";
+      : "1.2.0";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -1689,11 +1690,19 @@
       info && info.altAlbums && info.altAlbums.length
         ? ` <span style="font-weight:500;color:#64748b;font-size:12.5px;">(${escapeHtml(info.altAlbums[0])})</span>`
         : "";
+    const xl = stateObj && stateObj.result && stateObj.result.crossLanguageAliases;
+    const xlTags = xl
+      ? [...(xl.artists || []).slice(0, 2), ...(xl.relatedArtists || []).slice(0, 2), ...(xl.albums || []).slice(0, 2)]
+      : [];
+    const xlHtml = xlTags.length
+      ? `<div class="rc-source-sub" style="color:#1d4ed8;">🌐 跨语种/关联补搜：${escapeHtml(xlTags.slice(0, 4).join(" / "))}</div>`
+      : "";
     const sourceHtml = `
       <div class="rc-source-box">
         <div class="rc-source-meta">
           <div class="rc-source-name">${escapeHtml((info && info.album) || "未识别到专辑名")}${altAlbHtml}</div>
           <div class="rc-source-sub">${escapeHtml(srcArtists)} · 来源：${escapeHtml((info && info.site) || "-")}${escapeHtml(srcYear)}${escapeHtml(srcTrackCnt)}</div>
+          ${xlHtml}
         </div>
         ${renderUploadButtonHtml(info, stateObj)}
       </div>`;
