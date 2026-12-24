@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.4
+// @version      1.0.5
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -20,7 +20,7 @@
 // @connect      music.163.com
 // @connect      api.discogs.com
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.4
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.5
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -28,7 +28,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.4";
+  const CHECKER_VERSION = "1.0.5";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const LAST_UPDATE_CHECK_KEY = "ncm_resource_checker_last_update_check_v1";
@@ -40,15 +40,20 @@
       const parsed = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : {};
       return {
         discogsToken: String((parsed && parsed.discogsToken) || "").trim(),
+        skipClientPlayConfirm: !!(parsed && parsed.skipClientPlayConfirm),
       };
     } catch (_) {
-      return { discogsToken: "" };
+      return { discogsToken: "", skipClientPlayConfirm: false };
     }
   }
 
   function saveCheckerSettings(next) {
+    const prev = loadCheckerSettings();
     const clean = {
-      discogsToken: String((next && next.discogsToken) || "").trim(),
+      discogsToken:
+        next && next.discogsToken !== undefined ? String(next.discogsToken || "").trim() : prev.discogsToken,
+      skipClientPlayConfirm:
+        next && next.skipClientPlayConfirm !== undefined ? !!next.skipClientPlayConfirm : prev.skipClientPlayConfirm,
     };
     try {
       if (typeof GM_setValue === "function") {
@@ -751,6 +756,27 @@
       display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
       font-size: 11.5px; color: #64748b;
     }
+
+    .rc-confirm-backdrop {
+      position: fixed; inset: 0; z-index: 2147483200;
+      background: rgba(15, 23, 42, 0.52);
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .rc-confirm-backdrop.hidden { display: none !important; }
+    .rc-confirm-box {
+      width: 100%; max-width: 410px; background: #fff; color: #0f172a;
+      border-radius: 12px; padding: 18px 20px;
+      box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+      display: flex; flex-direction: column; gap: 12px;
+      font-size: 13px; line-height: 1.55;
+    }
+    .rc-confirm-title { font-size: 15px; font-weight: 700; color: #0f172a; margin: 0; }
+    .rc-confirm-msg { color: #334155; }
+    .rc-confirm-check {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12.5px; color: #475569; cursor: pointer; user-select: none;
+    }
+    .rc-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
   `;
 
   let modalHost = null;
@@ -896,10 +922,28 @@
               <button type="button" id="rcBtnSaveSettings" class="rc-btn rc-btn-primary rc-btn-xs">💾 保存</button>
             </div>
             <div id="rcSettingsMsg" class="rc-hint">常规检测直接读取当前网页内容，无需配置 Token；仅在 Discogs 页面常规检索未命中时，用于补充查询艺人化名与成员列表。</div>
+            <label class="rc-confirm-check" style="margin-top:2px;">
+              <input type="checkbox" id="rcChkSkipPlayConfirm" />
+              <span>点击「客户端直接播放」时跳过替换播放列表的确认提示</span>
+            </label>
           </div>
           <div id="rcBody" class="rc-body"></div>
           <div id="rcFoot" class="rc-foot">
             <div id="rcFootActions" style="display:flex;gap:6px;align-items:center;"></div>
+          </div>
+        </div>
+      </div>
+      <div id="rcConfirmBackdrop" class="rc-confirm-backdrop hidden">
+        <div class="rc-confirm-box" role="alertdialog" aria-label="客户端直接播放提示">
+          <h4 class="rc-confirm-title">⚠️ 客户端直接播放提示</h4>
+          <div class="rc-confirm-msg">唤起网易云桌面客户端将<strong>直接开始播放并顶掉你当前的播放列表</strong>（无法仅跳转到专辑页）。确定继续吗？</div>
+          <label class="rc-confirm-check">
+            <input type="checkbox" id="rcConfirmDontAsk" />
+            <span>以后忽略此提示</span>
+          </label>
+          <div class="rc-confirm-actions">
+            <button type="button" id="rcBtnConfirmCancel" class="rc-btn">取消</button>
+            <button type="button" id="rcBtnConfirmOk" class="rc-btn rc-btn-client">继续播放</button>
           </div>
         </div>
       </div>`;
@@ -936,6 +980,7 @@
     const settingsDrawer = modalShadow.getElementById("rcSettingsDrawer");
     const manualDrawer = modalShadow.getElementById("rcManualDrawer");
     const tokenInput = modalShadow.getElementById("rcInputDiscogsToken");
+    const skipConfirmChk = modalShadow.getElementById("rcChkSkipPlayConfirm");
     const settingsMsg = modalShadow.getElementById("rcSettingsMsg");
 
     modalShadow.getElementById("rcBtnSettings").addEventListener("click", () => {
@@ -946,18 +991,60 @@
         checkerSettings = loadCheckerSettings();
         tokenInput.value = checkerSettings.discogsToken || "";
         tokenInput.type = "password";
+        if (skipConfirmChk) skipConfirmChk.checked = !!checkerSettings.skipClientPlayConfirm;
       }
     });
     modalShadow.getElementById("rcBtnToggleToken").addEventListener("click", () => {
       tokenInput.type = tokenInput.type === "password" ? "text" : "password";
     });
     modalShadow.getElementById("rcBtnSaveSettings").addEventListener("click", () => {
-      checkerSettings = saveCheckerSettings({ discogsToken: tokenInput.value });
+      checkerSettings = saveCheckerSettings({
+        discogsToken: tokenInput.value,
+        skipClientPlayConfirm: !!(skipConfirmChk && skipConfirmChk.checked),
+      });
       settingsMsg.textContent = checkerSettings.discogsToken
-        ? "✅ 已保存 Discogs Token（仅保存在资源检测助手本地配置中）"
-        : "✅ 已清除 Discogs Token";
+        ? "✅ 已保存设置（仅保存在资源检测助手本地配置中）"
+        : "✅ 已保存设置（已清除 Discogs Token）";
       settingsMsg.style.color = "#15803d";
     });
+    if (skipConfirmChk) {
+      skipConfirmChk.addEventListener("change", () => {
+        checkerSettings = saveCheckerSettings({ skipClientPlayConfirm: !!skipConfirmChk.checked });
+      });
+    }
+
+    const confirmBackdrop = modalShadow.getElementById("rcConfirmBackdrop");
+    const confirmDontAsk = modalShadow.getElementById("rcConfirmDontAsk");
+    let pendingOrpheusUrl = "";
+    const closePlayConfirm = () => {
+      pendingOrpheusUrl = "";
+      if (confirmBackdrop) confirmBackdrop.classList.add("hidden");
+    };
+    const openPlayConfirm = (url) => {
+      if (!url) return;
+      checkerSettings = loadCheckerSettings();
+      if (checkerSettings.skipClientPlayConfirm) {
+        window.location.href = url;
+        return;
+      }
+      pendingOrpheusUrl = url;
+      if (confirmDontAsk) confirmDontAsk.checked = false;
+      if (confirmBackdrop) confirmBackdrop.classList.remove("hidden");
+    };
+    modalShadow.getElementById("rcBtnConfirmCancel").addEventListener("click", closePlayConfirm);
+    modalShadow.getElementById("rcBtnConfirmOk").addEventListener("click", () => {
+      const url = pendingOrpheusUrl;
+      if (confirmDontAsk && confirmDontAsk.checked) {
+        checkerSettings = saveCheckerSettings({ skipClientPlayConfirm: true });
+        if (skipConfirmChk) skipConfirmChk.checked = true;
+      }
+      closePlayConfirm();
+      if (url) window.location.href = url;
+    });
+    confirmBackdrop.addEventListener("click", (e) => {
+      if (e.target === confirmBackdrop) closePlayConfirm();
+    });
+    modalHost._openPlayConfirm = openPlayConfirm;
 
     const runManualSearch = () => {
       const alb = String(modalShadow.getElementById("rcManualAlbum").value || "").trim();
@@ -988,7 +1075,13 @@
     });
 
     window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && backdrop && !backdrop.classList.contains("hidden")) closeModal();
+      if (e.key === "Escape") {
+        if (confirmBackdrop && !confirmBackdrop.classList.contains("hidden")) {
+          closePlayConfirm();
+          return;
+        }
+        if (backdrop && !backdrop.classList.contains("hidden")) closeModal();
+      }
     });
   }
 
@@ -1127,7 +1220,7 @@
                 ? `<span class="rc-pill rc-pill-blue" title="版权方 ID: ${escapeHtml(String(n.cp))}">版权</span>`
                 : `<span class="rc-pill rc-pill-slate" title="单曲 cp=0（无版权方 ID / 社区补充）">社区</span>`;
               const playBtn = n.playability.playable
-                ? `<a href="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="唤起网易云桌面客户端播放该曲">▶</a>`
+                ? `<button type="button" data-orpheus-url="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="客户端直接播放该曲（会替换当前播放队列）">▶</button>`
                 : `<span style="color:#94a3b8">-</span>`;
               return `<tr>
                 <td>${pair.source.index}</td>
@@ -1147,7 +1240,7 @@
                 ? `<span class="rc-pill rc-pill-blue" title="版权方 ID: ${escapeHtml(String(n.cp))}">版权</span>`
                 : `<span class="rc-pill rc-pill-slate" title="单曲 cp=0（无版权方 ID / 社区补充）">社区</span>`;
               const playBtn = n.playability.playable
-                ? `<a href="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="唤起网易云桌面客户端播放该曲">▶</a>`
+                ? `<button type="button" data-orpheus-url="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="客户端直接播放该曲（会替换当前播放队列）">▶</button>`
                 : `<span style="color:#94a3b8">-</span>`;
               return `<tr>
                 <td>${n.index}</td>
@@ -1195,7 +1288,7 @@
                   ${m.matchedUnderAlias ? `<span class="rc-pill rc-pill-purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
                 </div>
                 <div class="rc-card-actions">
-                  ${m.orpheusUrl ? `<a href="${escapeHtml(m.orpheusUrl)}" class="rc-btn rc-btn-client" title="直接唤起本机网易云音乐桌面客户端打开并播放该专辑">▶ 客户端播放</a>` : ""}
+                  ${m.orpheusUrl ? `<button type="button" data-orpheus-url="${escapeHtml(m.orpheusUrl)}" class="rc-btn rc-btn-client" title="唤起网易云桌面客户端直接播放该专辑（会替换当前播放列表）">▶ 客户端直接播放</button>` : ""}
                   <a href="${escapeHtml(m.webUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-primary">🌐 网页打开专辑</a>
                   ${m.artistWebUrl ? `<a href="${escapeHtml(m.artistWebUrl)}" target="_blank" rel="noopener" class="rc-btn">👤 网易云艺人页</a>` : ""}
                   <button type="button" class="rc-btn" data-toggle-tracks="${idx}">📋 展开曲目对照</button>
@@ -1213,6 +1306,14 @@
       .join("");
 
     body.innerHTML = `${sourceHtml}${cardsHtml}`;
+    body.querySelectorAll("button[data-orpheus-url]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const url = btn.dataset.orpheusUrl;
+        if (url && modalHost && typeof modalHost._openPlayConfirm === "function") {
+          modalHost._openPlayConfirm(url);
+        }
+      });
+    });
     body.querySelectorAll("button[data-toggle-tracks]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = btn.dataset.toggleTracks;
