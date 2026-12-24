@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.1
+// @version      1.0.2
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、封面1:1处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -57,7 +57,7 @@
 (function () {
   "use strict";
 
-  const SCRIPT_VERSION = "1.0.1";
+  const SCRIPT_VERSION = "1.0.2";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
   // ONLY announce presence for NCM Resource Checker and exit immediately (<0.1ms).
@@ -1808,10 +1808,11 @@
     }
     .sw-head-btns { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .sw-body {
-      flex: 1; overflow-y: auto; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 14px;
+      flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px 18px 24px; display: flex; flex-direction: column; gap: 14px;
     }
+    .sw-body > * { flex-shrink: 0; }
     .card {
-      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 16px;
+      background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 16px; flex-shrink: 0;
     }
     .card-head {
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -1937,13 +1938,14 @@
     }
     .sub-modal-head {
       padding: 12px 16px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center;
-      font-size: 14px; font-weight: 700;
+      font-size: 14px; font-weight: 700; flex-shrink: 0;
     }
-    .sub-modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 11px; font-size: 12.5px; }
-    .sub-modal-foot { padding: 10px 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 8px; }
+    .sub-modal-body { padding: 14px 16px; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 11px; font-size: 12.5px; }
+    .sub-modal-body > * { flex-shrink: 0; }
+    .sub-modal-foot { padding: 10px 16px; border-top: 1px solid #e2e8f0; display: flex; justify-content: flex-end; gap: 8px; flex-shrink: 0; }
     .artist-res-row {
       display: flex; align-items: center; gap: 10px; padding: 7px 9px; border: 1px solid #e2e8f0;
-      border-radius: 8px; cursor: pointer;
+      border-radius: 8px; cursor: pointer; flex-shrink: 0;
     }
     .artist-res-row:hover { border-color: #e60026; background: #fff5f5; }
     .artist-res-row img { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: #e2e8f0; }

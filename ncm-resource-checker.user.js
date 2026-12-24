@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.1.0
+// @version      1.1.1
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -31,7 +31,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.1.0";
+  const CHECKER_VERSION = "1.1.1";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -917,7 +917,7 @@
     .rc-head {
       padding: 14px 18px; border-bottom: 1px solid #e2e8f0;
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      background: #f8fafc;
+      background: #f8fafc; flex-shrink: 0;
     }
     .rc-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
     .rc-dot { width: 10px; height: 10px; border-radius: 50%; background: #e60026; flex-shrink: 0; }
@@ -933,12 +933,12 @@
     .rc-update-banner {
       padding: 8px 18px; background: #fef2f2; border-bottom: 1px solid #fecaca; color: #991b1b;
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      font-size: 12.5px; font-weight: 600;
+      font-size: 12.5px; font-weight: 600; flex-shrink: 0;
     }
     .rc-update-banner.hidden { display: none !important; }
     .rc-drawer {
       padding: 12px 18px; border-bottom: 1px solid #e2e8f0; background: #f8fafc;
-      display: flex; flex-direction: column; gap: 8px; font-size: 12.5px;
+      display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; flex-shrink: 0;
     }
     .rc-drawer.hidden { display: none !important; }
     .rc-drawer-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -952,10 +952,12 @@
     .rc-hint a { color: #1d4ed8; text-decoration: none; }
     .rc-hint a:hover { text-decoration: underline; }
     .rc-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
-    .rc-body { padding: 16px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .rc-body { padding: 16px 18px; flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+    .rc-body > * { flex-shrink: 0; }
     .rc-source-box {
       padding: 10px 12px; border-radius: 9px; background: #f8fafc; border: 1px solid #e2e8f0;
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      flex-shrink: 0;
     }
     .rc-source-meta { min-width: 0; }
     .rc-source-name { font-size: 14px; font-weight: 700; color: #0f172a; word-break: break-word; }
@@ -987,6 +989,7 @@
     .rc-toast {
       padding: 8px 18px; border-top: 1px solid #e2e8f0; background: #f0fdf4; color: #166534;
       font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      flex-shrink: 0;
     }
     .rc-toast.warn { background: #fffbeb; color: #92400e; }
     .rc-toast.err { background: #fef2f2; color: #991b1b; }
@@ -1000,6 +1003,7 @@
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
       padding: 7px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff;
       cursor: pointer; text-align: left; font-family: inherit; font-size: 12.5px; color: #0f172a;
+      flex-shrink: 0;
     }
     .rc-playlist-row:hover { border-color: #e60026; background: #fff5f5; }
     .rc-playlist-meta { font-size: 11px; color: #64748b; }
@@ -1007,6 +1011,7 @@
     .rc-status-banner {
       padding: 12px 14px; border-radius: 9px; font-size: 13px; line-height: 1.55;
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      flex-shrink: 0;
     }
     .rc-status-loading { background: #eff6ff; border: 1px solid #bfdbfe; color: #1d4ed8; }
     .rc-status-notfound { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
@@ -1015,6 +1020,7 @@
     .rc-card {
       border: 1px solid #e2e8f0; border-radius: 10px; background: #fff;
       overflow: hidden; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.05);
+      flex-shrink: 0;
     }
     .rc-card.level-exact { border-color: #86efac; }
     .rc-card.level-reissue { border-color: #93c5fd; }
@@ -1060,7 +1066,7 @@
     .rc-foot {
       padding: 10px 18px; border-top: 1px solid #e2e8f0; background: #f8fafc;
       display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
-      font-size: 11.5px; color: #64748b;
+      font-size: 11.5px; color: #64748b; flex-shrink: 0;
     }
 
     .rc-confirm-backdrop {
