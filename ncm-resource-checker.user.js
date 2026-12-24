@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.1
-// @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限（免费/VIP/灰歌）、曲目对照，支持一键唤起网易云桌面客户端播放；若已安装上传助手可自动联动一键上传
+// @version      1.0.2
+// @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
 // @match        https://www.discogs.com/*master/*
@@ -17,7 +17,7 @@
 // @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -25,7 +25,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.1";
+  const CHECKER_VERSION = "1.0.2";
   const Core =
     (typeof globalThis !== "undefined" && globalThis.NcmResourceCore) ||
     (typeof window !== "undefined" && window.NcmResourceCore);
@@ -38,7 +38,7 @@
   function gmRequest(url, opts = {}) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== "function") {
-        reject(new Error("当前环境不支持 GM_xmlhttpRequest，请通过篡改猴 (Tampermonkey) 运行"));
+        reject(new Error("请在篡改猴 (Tampermonkey) 中运行本脚本"));
         return;
       }
       GM_xmlhttpRequest({
@@ -100,10 +100,40 @@
     return String(name || "").replace(/\s*\(\d+\)\s*$/, "").trim();
   }
 
+  function isElementHidden(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      const cs = window.getComputedStyle(el);
+      return cs.display === "none" || cs.visibility === "hidden";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getCleanVisibleText(el, excludeSelector = "") {
+    if (!el) return "";
+    const parts = [];
+    const skipSel = excludeSelector ? `.ncm-rc-host, script, style, input, button, ${excludeSelector}` : ".ncm-rc-host, script, style, input, button";
+    for (const node of Array.from(el.childNodes || [])) {
+      if (node.nodeType === 3) {
+        const t = String(node.textContent || "").trim();
+        if (t) parts.push(t);
+      } else if (node.nodeType === 1) {
+        if (node.matches && node.matches(skipSel)) continue;
+        if (isElementHidden(node)) continue;
+        const clone = node.cloneNode(true);
+        clone.querySelectorAll(skipSel).forEach((n) => n.remove());
+        const t = String(clone.textContent || "").replace(/\s+/g, " ").trim();
+        if (t) parts.push(t);
+      }
+    }
+    return parts.join(" ").replace(/\s+/g, " ").trim();
+  }
+
   const NON_MUSICAL_CREDIT_ROLE_RE =
     /\b(?:artwork|design|photo(?:graphy)?|layout|sleeve|typography|liner\s+notes|lacquer|mastered|mastering|pressed|manufactured|distributed|management|art\s+direction|cover|illustration|painting|booking|legal|a&r|executive\s+producer)\b/i;
 
-  function extractDomCreditArtists(containerSelectors, linkSelector, primaryArtists = []) {
+  function extractDomCreditArtists(containerSelectors, linkSelector, primaryArtists = [], extraBoxes = []) {
     const primarySet = new Set((primaryArtists || []).map((a) => String(a || "").toLowerCase()));
     const priority = [];
     const fallback = [];
@@ -119,14 +149,18 @@
       else priority.push(name);
     };
 
+    const boxes = new Set(Array.isArray(extraBoxes) ? extraBoxes.filter(Boolean) : []);
     for (const sel of containerSelectors) {
-      document.querySelectorAll(sel).forEach((box) => {
-        box.querySelectorAll(linkSelector).forEach((a) => {
-          const row = a.closest("li, tr, div");
-          const rowText = String((row && row.textContent) || "");
-          const isNonMusical = NON_MUSICAL_CREDIT_ROLE_RE.test(rowText);
-          addName(a.textContent || "", isNonMusical);
-        });
+      document.querySelectorAll(sel).forEach((box) => boxes.add(box));
+    }
+
+    for (const box of boxes) {
+      box.querySelectorAll(linkSelector).forEach((a) => {
+        if (a.closest(".section_recommendations, .section_lists, .review, .comment, .album_info")) return;
+        const row = a.closest("li, tr, div");
+        const rowText = String((row && row.textContent) || "");
+        const isNonMusical = NON_MUSICAL_CREDIT_ROLE_RE.test(rowText);
+        addName(a.textContent || "", isNonMusical);
       });
     }
     return [...priority, ...fallback].slice(0, 6);
@@ -174,7 +208,7 @@
           if (m) discogsArtistId = m[1];
         }
       });
-      const fullH1 = String(h1.textContent || "").replace(/\s+/g, " ").trim();
+      const fullH1 = getCleanVisibleText(h1);
       const dashIdx = fullH1.search(/\s+[–—-]\s+/);
       if (dashIdx > 0) {
         if (!artists.length) {
@@ -256,24 +290,43 @@
     let album = "";
     const titleEl = document.querySelector(".album_title");
     if (titleEl) {
-      const clone = titleEl.cloneNode(true);
-      clone.querySelectorAll("input, .album_shortcut, button, .ncm-rc-host").forEach((n) => n.remove());
-      album = String(clone.textContent || "").replace(/\s+/g, " ").trim();
+      album = getCleanVisibleText(
+        titleEl,
+        ".album_artist_small, .by_artist, .album_shortcut, .album_shortcut_wrap, [class*='artist']"
+      );
+    }
+    if (!album) {
+      const metaName = document.querySelector('meta[itemprop="name"]');
+      if (metaName) album = String(metaName.getAttribute("content") || "").trim();
     }
     if (!album) {
       const h1 = document.querySelector("h1");
-      if (h1) album = String(h1.textContent || "").replace(/\s+/g, " ").trim();
+      if (h1) album = getCleanVisibleText(h1, ".album_artist_small, .by_artist");
     }
 
+    // Strictly read main album artist from .album_info (NEVER global a.artist, which leaks reviews/lists/credits!)
     const artists = [];
-    document.querySelectorAll(".album_info a.artist, [itemprop='byArtist'] a.artist, a.artist").forEach((a) => {
-      if (a.closest("#tracks, .tracks, .section_recommendations, .section_lists")) return;
-      const n = String(a.textContent || "").replace(/\s+/g, " ").trim();
+    const pushArtist = (raw) => {
+      const n = String(raw || "").replace(/\s+/g, " ").trim();
       if (n && !artists.includes(n)) artists.push(n);
-    });
+    };
+    const infoRows = Array.from(document.querySelectorAll(".album_info tr"));
+    for (const tr of infoRows) {
+      const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "").trim();
+      if (/^Artist$/i.test(th)) {
+        tr.querySelectorAll("td a.artist").forEach((a) => pushArtist(a.textContent));
+      }
+    }
+    if (!artists.length) {
+      document.querySelectorAll('.album_info [itemprop="byArtist"] a.artist, .album_info a.artist').forEach((a) => {
+        pushArtist(a.textContent);
+      });
+    }
+    if (!artists.length) {
+      document.querySelectorAll(".album_artist_small a.artist").forEach((a) => pushArtist(a.textContent));
+    }
 
     let year = "";
-    const infoRows = Array.from(document.querySelectorAll(".album_info tr"));
     for (const tr of infoRows) {
       const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "");
       if (/Released/i.test(th)) {
@@ -283,14 +336,24 @@
       }
     }
 
+    // Strictly read ONLY the single primary release tracklist (never merge other pressings/issues' ul.tracks!)
     const tracks = [];
-    const trackNodes = document.querySelectorAll("#tracks li.track, ul.tracks li.track");
+    const mainTrackList =
+      document.querySelector("ul#tracks") ||
+      document.querySelector("#tracks") ||
+      document.querySelector(".section_tracklisting ul.tracks") ||
+      document.querySelector("ul.tracks");
+    let trackNodes = [];
+    if (mainTrackList) {
+      const direct = Array.from(mainTrackList.children).filter((el) => el.matches && el.matches("li.track"));
+      trackNodes = direct.length ? direct : Array.from(mainTrackList.querySelectorAll("li.track"));
+    }
     trackNodes.forEach((li) => {
-      if (li.classList.contains("track_header") || li.querySelector(".tracklist_total")) return;
+      if (li.classList.contains("track_header") || li.querySelector(".tracklist_total") || isElementHidden(li)) return;
       const tEl = li.querySelector(".tracklist_title .rendered_text, .tracklist_title");
       if (!tEl) return;
       const tClone = tEl.cloneNode(true);
-      tClone.querySelectorAll(".tracklist_duration, .track_rating_hide").forEach((n) => n.remove());
+      tClone.querySelectorAll(".tracklist_duration, .track_rating_hide, .tracklist_num").forEach((n) => n.remove());
       const title = String(tClone.textContent || "").replace(/\s+/g, " ").trim();
       if (!title) return;
       const durEl = li.querySelector(".tracklist_duration");
@@ -302,10 +365,28 @@
       tracks.push({ title, durationSec: durSec });
     });
 
+    // Collect Credits container (also detect section headed by "Credits" if RYM changes wrapper class names)
+    const extraCreditBoxes = [];
+    document.querySelectorAll("h2, h3, .section_header, .release_my_catalog_section_header").forEach((hd) => {
+      if (/^\s*credits\s*$/i.test(String(hd.textContent || ""))) {
+        const box = hd.nextElementSibling || hd.parentElement;
+        if (box) extraCreditBoxes.push(box);
+      }
+    });
     const creditArtists = extractDomCreditArtists(
-      ["ul.credits", "#credits", ".section_credits", ".release_credits"],
+      [
+        "ul.credits",
+        "#credits",
+        '[id^="credits_"]',
+        ".section_credits",
+        ".release_credits",
+        ".page_section_credits",
+        ".page_release_credits_list",
+        "table.credits",
+      ],
       "a.artist",
-      artists
+      artists,
+      extraCreditBoxes
     );
 
     return {
@@ -349,7 +430,7 @@
     }
 
     const h2 = document.querySelector("#name-section h2.trackTitle, h2.trackTitle");
-    if (!album && h2) album = String(h2.textContent || "").replace(/\s+/g, " ").trim();
+    if (!album && h2) album = getCleanVisibleText(h2);
     if (!artists.length) {
       const aEl = document.querySelector('#name-section h3 a, [itemprop="byArtist"] a, #band-name-location .title');
       const aName = String((aEl && aEl.textContent) || "").trim();
@@ -379,7 +460,7 @@
   function extractSpotifyPageInfo() {
     let album = "";
     const h1 = document.querySelector('[data-testid="entityTitle"] h1, main h1');
-    if (h1) album = String(h1.textContent || "").replace(/\s+/g, " ").trim();
+    if (h1) album = getCleanVisibleText(h1);
 
     const artists = [];
     document.querySelectorAll('main [data-testid="creator-link"], main a[href^="/artist/"]').forEach((a) => {
@@ -452,12 +533,12 @@
     :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
     * { box-sizing: border-box; }
     .rc-trigger-btn {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 5px 12px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 10px; border-radius: 999px;
       border: 1px solid #e60026; background: #fff; color: #e60026;
-      font-size: 12.5px; font-weight: 700; line-height: 1.35;
+      font-size: 12px; font-weight: 700; line-height: 1.35;
       cursor: pointer; white-space: nowrap; font-family: inherit;
-      box-shadow: 0 2px 8px rgba(230, 0, 38, 0.14);
+      box-shadow: 0 1px 6px rgba(230, 0, 38, 0.14);
       transition: background 0.15s, color 0.15s, transform 0.12s, box-shadow 0.15s;
     }
     .rc-trigger-btn:hover { background: #e60026; color: #fff; transform: translateY(-1px); box-shadow: 0 4px 14px rgba(230, 0, 38, 0.28); }
@@ -573,7 +654,7 @@
 
     .rc-foot {
       padding: 10px 18px; border-top: 1px solid #e2e8f0; background: #f8fafc;
-      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap;
       font-size: 11.5px; color: #64748b;
     }
   `;
@@ -614,7 +695,6 @@
           </div>
           <div id="rcBody" class="rc-body"></div>
           <div id="rcFoot" class="rc-foot">
-            <span>仅向网易云发送查询，绝不请求当前站点额外页面</span>
             <div id="rcFootActions" style="display:flex;gap:6px;align-items:center;"></div>
           </div>
         </div>
@@ -709,8 +789,8 @@
       const bannerCls = isAmb ? "rc-status-ambiguous" : "rc-status-notfound";
       const msg = isAmb
         ? "⚠️ 该专辑的艺人名、专辑名与曲目名均为极高重名短词，自动检索无法可靠确认，请点击下方手动去网易云核对。"
-        : "🔴 网易云音乐暂未检测到该专辑收录（已交叉检索艺人目录、专辑多语序短词与单曲反搜）。";
-      body.innerHTML = `${sourceHtml}<div class="rc-status-banner ${bannerCls}"><span>${msg}</span>${renderUploadButtonHtml(info)}</div>`;
+        : "🔴 网易云音乐暂未检测到该专辑收录。";
+      body.innerHTML = `${sourceHtml}<div class="rc-status-banner ${bannerCls}"><span>${msg}</span></div>`;
       return;
     }
 
@@ -810,7 +890,6 @@
                   <span class="rc-pill rc-pill-slate">最高音质：${escapeHtml(m.playability.bestQualityLabel)}</span>
                   <span class="rc-pill ${sourcePillCls}">${escapeHtml(m.playability.sourceTag)}</span>
                   ${m.matchedUnderAlias ? `<span class="rc-pill rc-pill-purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
-                  ${m.reasons && m.reasons.length ? `<span class="rc-pill rc-pill-slate">命中途径：${escapeHtml(m.reasons.join(" + "))}</span>` : ""}
                 </div>
                 <div class="rc-card-actions">
                   ${m.orpheusUrl ? `<a href="${escapeHtml(m.orpheusUrl)}" class="rc-btn rc-btn-client" title="直接唤起本机网易云音乐桌面客户端打开并播放该专辑">▶ 客户端播放</a>` : ""}
@@ -911,7 +990,7 @@
     host.dataset.url = location.href;
     const useInline = !!anchor;
     if (useInline) {
-      host.style.cssText = "display:inline-flex;align-items:center;margin-left:10px;vertical-align:middle;";
+      host.style.cssText = "display:inline-flex;align-items:center;margin-left:10px;vertical-align:middle;line-height:normal;";
     }
     const sh = host.attachShadow({ mode: "open" });
     const st = document.createElement("style");
@@ -921,7 +1000,7 @@
     btn.type = "button";
     btn.className = `rc-trigger-btn${useInline ? "" : " floating"}`;
     btn.textContent = "🔍 检测网易云资源";
-    btn.title = "点击检测当前专辑在网易云音乐的收录与可听状态（不会自动发请求）";
+    btn.title = "检测当前专辑在网易云音乐的收录与可听状态";
     btn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -930,10 +1009,17 @@
     sh.appendChild(btn);
 
     if (useInline) {
-      if (siteKind === "spotify" && anchor.getAttribute && anchor.getAttribute("data-testid") === "action-bar-row") {
-        anchor.appendChild(host);
+      if (siteKind === "rym") {
+        // Place right next to album title text inside .album_title (before any hidden/block child like .album_artist_small)
+        const blockChild = anchor.querySelector(".album_artist_small, .by_artist, div");
+        if (blockChild) {
+          anchor.insertBefore(host, blockChild);
+        } else {
+          anchor.appendChild(host);
+        }
       } else {
-        anchor.insertAdjacentElement("afterend", host);
+        // Discogs h1, Bandcamp h2.trackTitle, Spotify action-bar-row / h1: append inline inside the element
+        anchor.appendChild(host);
       }
     } else {
       document.body.appendChild(host);

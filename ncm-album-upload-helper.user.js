@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.79
-// @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
+// @version      2.0.80
+// @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
 // @match        https://music.163.com/#/wiki/add-album*
@@ -54,7 +54,7 @@
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
       const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: "2.0.79" };
+      const info = { version: "2.0.80" };
       targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
       window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
     } catch (_) {}
@@ -734,7 +734,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.79";
+  const SCRIPT_VERSION = "2.0.80";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -1151,7 +1151,7 @@
   function gmRequest(url, opts = {}) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== "function") {
-        reject(new Error("当前环境不支持 GM_xmlhttpRequest，请通过篡改猴 (Tampermonkey) 运行"));
+        reject(new Error("请在篡改猴 (Tampermonkey) 中运行本脚本"));
         return;
       }
       GM_xmlhttpRequest({
@@ -4252,7 +4252,7 @@
   async function fetchBandcampByUrl(url) {
     const clean = cleanBandcampUrl(url);
     if (!/^https?:\/\/(?:[^/]+\.)?bandcamp\.com\//i.test(clean)) {
-      return [null, "请输入 *.bandcamp.com 专辑链接（独立自定义域名请改用上方关键词搜索，已自动走 Bandcamp 官方接口）"];
+      return [null, "请输入 *.bandcamp.com 专辑链接（独立自定义域名请改用上方关键词搜索）"];
     }
     try {
       return await parseBandcampAlbumPage(clean);
@@ -14960,7 +14960,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.79</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.80</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -19922,12 +19922,12 @@
       }
       if (!statusEl) return;
       if (!supported) {
-        statusEl.textContent = "当前浏览器不支持目录句柄定位（File System Access API），点击导入时将使用系统默认文件选择框。建议使用桌面版 Edge / Chrome。";
+        statusEl.textContent = "当前浏览器不支持记住自定义文件夹，建议使用桌面版 Edge / Chrome。";
         statusEl.style.color = "#64748b";
         return;
       }
       if (handle) {
-        statusEl.textContent = `✅ 已绑定自定义默认目录：「${handle.name}」（优先于上方预设；由于浏览器安全策略不暴露完整盘符路径，但每次点「导入本地音频文件夹」都会直接定位到该目录）`;
+        statusEl.textContent = `✅ 已绑定自定义默认目录：「${handle.name}」（优先于上方预设，每次点击导入将直接定位到该目录）`;
         statusEl.style.color = "#15803d";
       } else if (preset && WELL_KNOWN_AUDIO_DIR_LABELS[preset]) {
         statusEl.textContent = `当前将从 ${WELL_KNOWN_AUDIO_DIR_LABELS[preset]} 打开；也可点击右侧「绑定自定义文件夹」记住任意磁盘目录（仅需选一次）。`;
@@ -21173,7 +21173,7 @@
           showSettingsFeedback(
             ok
               ? `已绑定默认音频导入文件夹：「${handle.name}」，之后每次导入本地音频都将默认定位到该目录。`
-              : `已临时记住默认目录「${handle.name}」（但浏览器未能持久化到 IndexedDB，请检查站点存储权限）。`,
+              : `已临时记住默认目录「${handle.name}」（浏览器未能持久保存，请检查站点存储权限）。`,
             !ok
           );
         } catch (err) {
