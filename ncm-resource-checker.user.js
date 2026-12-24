@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.5
+// @version      1.0.6
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -28,11 +28,11 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.5";
+  const CHECKER_VERSION = "1.0.6";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
-  const LAST_UPDATE_CHECK_KEY = "ncm_resource_checker_last_update_check_v1";
-  const UPDATE_CHECK_INTERVAL_MS = 6 * 3600 * 1000;
+  const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
+  const BG_UPDATE_CHECK_COOLDOWN_MS = 10 * 60 * 1000;
 
   function loadCheckerSettings() {
     try {
@@ -790,8 +790,45 @@
   let availableUpdateVersion = "";
   let updateBannerDismissed = false;
   let verResetTimer = null;
+  let sessionUpdateChecked = false;
+  let inFlightUpdateCheck = null;
+
+  function loadUpdateCache() {
+    try {
+      const raw = typeof GM_getValue === "function" ? GM_getValue(UPDATE_CACHE_KEY, "") : "";
+      const parsed = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : {};
+      return {
+        ts: Number((parsed && parsed.ts) || 0),
+        latestVer: String((parsed && parsed.latestVer) || "").trim(),
+      };
+    } catch (_) {
+      return { ts: 0, latestVer: "" };
+    }
+  }
+
+  function saveUpdateCache(latestVer) {
+    try {
+      if (typeof GM_setValue === "function") {
+        GM_setValue(UPDATE_CACHE_KEY, JSON.stringify({ ts: Date.now(), latestVer: String(latestVer || "").trim() }));
+      }
+    } catch (_) {}
+  }
+
+  function refreshTriggerUpdateBadge() {
+    if (!triggerHost || !triggerHost.shadowRoot) return;
+    const btn = triggerHost.shadowRoot.querySelector(".rc-trigger-btn");
+    if (!btn) return;
+    if (availableUpdateVersion) {
+      btn.textContent = "🔍 检测网易云资源 · 有新版";
+      btn.title = `发现新版本 v${availableUpdateVersion}，点击查看并更新`;
+    } else {
+      btn.textContent = "🔍 检测网易云资源";
+      btn.title = "检测当前专辑在网易云音乐的收录与可听状态";
+    }
+  }
 
   function refreshVerBadge(tempText = "") {
+    refreshTriggerUpdateBadge();
     if (!modalShadow) return;
     const btn = modalShadow.getElementById("rcVerBtn");
     if (!btn) return;
@@ -826,46 +863,72 @@
     }
   }
 
-  async function checkForCheckerUpdate(manual = false) {
-    const now = Date.now();
+  async function checkForCheckerUpdate(manual = false, background = false) {
+    // Immediately reflect any already-cached newer version across tabs
+    const cached = loadUpdateCache();
+    if (cached.latestVer && compareSemver(cached.latestVer, CHECKER_VERSION) > 0) {
+      availableUpdateVersion = cached.latestVer;
+      refreshVerBadge();
+      if (!background && (manual || !updateBannerDismissed)) {
+        showUpdateBanner(cached.latestVer, false);
+      }
+    }
+
     if (!manual) {
-      try {
-        const lastTs = typeof GM_getValue === "function" ? Number(GM_getValue(LAST_UPDATE_CHECK_KEY, 0)) : 0;
-        if (lastTs && now - lastTs < UPDATE_CHECK_INTERVAL_MS) return;
-      } catch (_) {}
+      if (background) {
+        if (cached.ts && Date.now() - cached.ts < BG_UPDATE_CHECK_COOLDOWN_MS) return;
+      } else if (sessionUpdateChecked) {
+        return;
+      }
     } else {
       refreshVerBadge("检查更新中...");
     }
-    try {
-      if (typeof GM_setValue === "function") GM_setValue(LAST_UPDATE_CHECK_KEY, now);
-    } catch (_) {}
-    try {
-      const resp = await gmRequest(`${CHECKER_UPDATE_URL}?t=${now}`, {
-        method: "GET",
-        anonymous: true,
-        timeout: 8000,
-      });
-      if (!resp || resp.status !== 200) throw new Error(`HTTP ${resp ? resp.status : "error"}`);
-      const m = String(resp.text || "").match(/\/\/\s*@version\s+([0-9]+(?:\.[0-9]+)*)/);
-      const remoteVer = m ? m[1].trim() : "";
-      if (remoteVer && compareSemver(remoteVer, CHECKER_VERSION) > 0) {
-        availableUpdateVersion = remoteVer;
-        refreshVerBadge();
-        if (manual || !updateBannerDismissed) {
-          showUpdateBanner(remoteVer, false);
+
+    if (inFlightUpdateCheck && !manual) return inFlightUpdateCheck;
+
+    const run = (async () => {
+      try {
+        const resp = await gmRequest(`${CHECKER_UPDATE_URL}?t=${Date.now()}`, {
+          method: "GET",
+          anonymous: true,
+          timeout: 8000,
+        });
+        if (!resp || resp.status !== 200) throw new Error(`HTTP ${resp ? resp.status : "error"}`);
+        const m = String(resp.text || "").slice(0, 4096).match(/\/\/\s*@version\s+([0-9]+(?:\.[0-9]+)*)/);
+        const remoteVer = m ? m[1].trim() : "";
+        if (remoteVer) {
+          sessionUpdateChecked = true;
+          saveUpdateCache(remoteVer);
         }
-      } else if (manual) {
-        refreshVerBadge(`v${CHECKER_VERSION} · 已最新`);
-        clearTimeout(verResetTimer);
-        verResetTimer = setTimeout(() => refreshVerBadge(), 2500);
+        if (remoteVer && compareSemver(remoteVer, CHECKER_VERSION) > 0) {
+          availableUpdateVersion = remoteVer;
+          refreshVerBadge();
+          if (!background && (manual || !updateBannerDismissed)) {
+            showUpdateBanner(remoteVer, false);
+          }
+        } else {
+          availableUpdateVersion = "";
+          if (manual) {
+            refreshVerBadge(`v${CHECKER_VERSION} · 已最新`);
+            clearTimeout(verResetTimer);
+            verResetTimer = setTimeout(() => refreshVerBadge(), 2500);
+          } else {
+            refreshVerBadge();
+          }
+        }
+      } catch (_) {
+        if (manual) {
+          refreshVerBadge("检查失败");
+          clearTimeout(verResetTimer);
+          verResetTimer = setTimeout(() => refreshVerBadge(), 2500);
+        }
+      } finally {
+        inFlightUpdateCheck = null;
       }
-    } catch (_) {
-      if (manual) {
-        refreshVerBadge("检查失败");
-        clearTimeout(verResetTimer);
-        verResetTimer = setTimeout(() => refreshVerBadge(), 2500);
-      }
-    }
+    })();
+
+    if (!manual) inFlightUpdateCheck = run;
+    return run;
   }
 
   function ensureModalMounted() {
@@ -1463,6 +1526,8 @@
       anchor.appendChild(host);
     }
     triggerHost = host;
+    refreshTriggerUpdateBadge();
+    setTimeout(() => checkForCheckerUpdate(false, true), 2000);
   }
 
   // Re-render open modal if Upload Helper announces itself slightly after our script
