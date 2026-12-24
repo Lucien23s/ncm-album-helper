@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.81
+// @version      2.0.82
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -54,7 +54,7 @@
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
       const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: "2.0.81" };
+      const info = { version: "2.0.82" };
       targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
       window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
     } catch (_) {}
@@ -734,7 +734,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.81";
+  const SCRIPT_VERSION = "2.0.82";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -11512,8 +11512,17 @@
     "\u3011": "]", // 】
     "\u2018": "'", // ‘
     "\u2019": "'", // ’
+    "\u00B4": "'", // ´ (acute accent often misused as apostrophe, e.g. Victory´s / It´s)
+    "\u0060": "'", // ` (grave accent misused as apostrophe)
+    "\uFF40": "'", // ｀
+    "\u201A": "'", // ‚
+    "\u201B": "'", // ‛
+    "\u02BC": "'", // ʼ
+    "\u02B9": "'", // ʹ
     "\u201C": '"', // “
     "\u201D": '"', // ”
+    "\u201E": '"', // „
+    "\u201F": '"', // ‟
   };
   const CJK_HALFWIDTH_TO_FULLWIDTH_MAP = {
     ",": "\uFF0C", // ，
@@ -11562,7 +11571,15 @@
     let res = "";
     for (let i = 0; i < out.length; i++) {
       const ch = out[i];
-      const mapped = FULLWIDTH_TO_HALFWIDTH_MAP[ch];
+      let mapped = FULLWIDTH_TO_HALFWIDTH_MAP[ch];
+      if (!mapped && ch === "\u2032") {
+        // Convert prime ′ to apostrophe only when adjacent to a letter (avoids feet/minutes like 5′3″)
+        const prevC = i > 0 ? out[i - 1] : "";
+        const nextC = i + 1 < out.length ? out[i + 1] : "";
+        if (/[A-Za-z\u00C0-\u024F]/.test(prevC) || /[A-Za-z\u00C0-\u024F]/.test(nextC)) {
+          mapped = "'";
+        }
+      }
       if (!mapped) {
         res += ch;
         continue;
@@ -14974,7 +14991,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.81</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.82</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -16592,8 +16609,8 @@
           : "";
         rows.push(`
           <div class="punct-alert-row">
-            <div class="punct-alert-text">💡 检测到西文含全角标点或弯引号（${escapeHtml(formatScopePhrase(w))}）${exHtml}</div>
-            <button type="button" class="btn btn-secondary btn-xs" data-punct-fix="to_half">一键转为半角</button>
+            <div class="punct-alert-text">💡 检测到西文含全角或异形标点（${escapeHtml(formatScopePhrase(w))}）${exHtml}</div>
+            <button type="button" class="btn btn-secondary btn-xs" data-punct-fix="to_half">一键转为标准半角</button>
           </div>`);
       }
       if (analysis.cjkHalfwidth.count > 0) {
