@@ -11,7 +11,9 @@
 1. 在浏览器中安装扩展 **[篡改猴 (Tampermonkey)](https://www.tampermonkey.net/)**（Edge / Chrome 扩展商店均可免费安装，Edge 请确保在扩展详情页开启“允许运行用户脚本 / 开发者模式”）。
 2. 点击下方链接一键安装脚本（以后有更新也会自动检测更新）：
 
-👉 **[点击一键安装 `ncm-album-upload-helper.user.js`](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js)**
+👉 **[点击一键安装 `ncm-album-upload-helper.user.js`（专辑上传助手）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js)**
+
+👉 **[点击一键安装 `ncm-resource-checker.user.js`（独立版：网易云资源检测，支持 Discogs / RYM / Bandcamp / Spotify，可直连桌面客户端播放）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js)**
 
 3. 在你日常浏览器打开网易云音乐新专辑上传页（从任意歌手页点「添加专辑」进入，或直接打开下方链接；若网址缺少 `?artistId=`，脚本会自动补全以避免提交报 400）：
    `https://music.163.com/#/wiki/add-album?artistId=104700`

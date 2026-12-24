@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.78
+// @version      2.0.79
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -10,6 +10,14 @@
 // @match        https://music.163.com/#/wiki/contribution*
 // @match        https://music.163.com/artist*
 // @match        https://music.163.com/#/artist*
+// @match        https://www.discogs.com/*release/*
+// @match        https://www.discogs.com/*master/*
+// @match        https://discogs.com/*release/*
+// @match        https://discogs.com/*master/*
+// @match        https://rateyourmusic.com/release/*
+// @match        https://*.bandcamp.com/album/*
+// @match        https://*.bandcamp.com/track/*
+// @match        https://open.spotify.com/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -40,6 +48,18 @@
 
 (function () {
   "use strict";
+
+  // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify), ONLY announce presence
+  // for companion script (NCM Resource Checker) and exit immediately (<0.1ms, zero DOM/network work).
+  if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
+    try {
+      const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
+      const info = { version: "2.0.79" };
+      targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
+      window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
+    } catch (_) {}
+    return;
+  }
 
   function parseNcmArtistPageId(pathname, search) {
     if (!/^\/artist\/?$/.test(String(pathname || ""))) return "";
@@ -714,7 +734,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.78";
+  const SCRIPT_VERSION = "2.0.79";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -14940,7 +14960,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.78</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.79</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -21374,6 +21394,44 @@
         try { setAutofillShieldActive(false); } catch (_) {}
       });
     }
+    // Auto-handoff from NCM Resource Checker (?ncmAutoUrl=... or ?ncmAutoAlbum=...&ncmAutoArtist=...)
+    try {
+      const readHandoffParams = () => {
+        const sources = [];
+        try { sources.push(new URLSearchParams(location.search || "")); } catch (_) {}
+        try {
+          const topHash = String((window.top && window.top.location && window.top.location.hash) || "");
+          const qIdx = topHash.indexOf("?");
+          if (qIdx >= 0) sources.push(new URLSearchParams(topHash.slice(qIdx + 1)));
+        } catch (_) {}
+        const getParam = (k) => {
+          for (const sp of sources) {
+            const v = sp.get(k);
+            if (v && v.trim()) return v.trim();
+          }
+          return "";
+        };
+        return {
+          autoUrl: getParam("ncmAutoUrl"),
+          autoAlbum: getParam("ncmAutoAlbum"),
+          autoArtist: getParam("ncmAutoArtist"),
+        };
+      };
+      const handoff = readHandoffParams();
+      if (handoff.autoUrl || handoff.autoAlbum) {
+        $("wbOverlay").classList.remove("hidden");
+        setTimeout(() => {
+          if (handoff.autoUrl) {
+            $("directReleaseUrl").value = handoff.autoUrl;
+            $("btnParseDirectUrl").click();
+          } else if (handoff.autoAlbum) {
+            $("searchAlbum").value = handoff.autoAlbum;
+            if (handoff.autoArtist) $("searchArtist").value = handoff.autoArtist;
+            $("btnSearch").click();
+          }
+        }, 250);
+      }
+    } catch (_) {}
   }
 
   mountWorkbench();
