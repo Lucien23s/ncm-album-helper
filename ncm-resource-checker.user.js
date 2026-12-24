@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.0
+// @version      1.0.1
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限（免费/VIP/灰歌）、曲目对照，支持一键唤起网易云桌面客户端播放；若已安装上传助手可自动联动一键上传
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -17,7 +17,7 @@
 // @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.0
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.1
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -25,7 +25,7 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.0";
+  const CHECKER_VERSION = "1.0.1";
   const Core =
     (typeof globalThis !== "undefined" && globalThis.NcmResourceCore) ||
     (typeof window !== "undefined" && window.NcmResourceCore);
@@ -98,6 +98,38 @@
 
   function cleanDiscogsArtistName(name) {
     return String(name || "").replace(/\s*\(\d+\)\s*$/, "").trim();
+  }
+
+  const NON_MUSICAL_CREDIT_ROLE_RE =
+    /\b(?:artwork|design|photo(?:graphy)?|layout|sleeve|typography|liner\s+notes|lacquer|mastered|mastering|pressed|manufactured|distributed|management|art\s+direction|cover|illustration|painting|booking|legal|a&r|executive\s+producer)\b/i;
+
+  function extractDomCreditArtists(containerSelectors, linkSelector, primaryArtists = []) {
+    const primarySet = new Set((primaryArtists || []).map((a) => String(a || "").toLowerCase()));
+    const priority = [];
+    const fallback = [];
+    const seen = new Set();
+
+    const addName = (raw, isNonMusical) => {
+      const name = cleanDiscogsArtistName(raw);
+      if (!name || name.length < 2) return;
+      const key = name.toLowerCase();
+      if (primarySet.has(key) || seen.has(key)) return;
+      seen.add(key);
+      if (isNonMusical) fallback.push(name);
+      else priority.push(name);
+    };
+
+    for (const sel of containerSelectors) {
+      document.querySelectorAll(sel).forEach((box) => {
+        box.querySelectorAll(linkSelector).forEach((a) => {
+          const row = a.closest("li, tr, div");
+          const rowText = String((row && row.textContent) || "");
+          const isNonMusical = NON_MUSICAL_CREDIT_ROLE_RE.test(rowText);
+          addName(a.textContent || "", isNonMusical);
+        });
+      });
+    }
+    return [...priority, ...fallback].slice(0, 6);
   }
 
   function parseJsonLdObjects() {
@@ -200,11 +232,18 @@
       if (m) year = m[1];
     }
 
+    const creditArtists = extractDomCreditArtists(
+      ["#release-credits", "#credits", '[class*="credits_"]', '[data-section="credits"]'],
+      'a[href*="/artist/"]',
+      artists
+    );
+
     return {
       site: "Discogs",
       url: location.href,
       album,
       artists,
+      creditArtists,
       discogsArtistId,
       year,
       tracks,
@@ -263,11 +302,18 @@
       tracks.push({ title, durationSec: durSec });
     });
 
+    const creditArtists = extractDomCreditArtists(
+      ["ul.credits", "#credits", ".section_credits", ".release_credits"],
+      "a.artist",
+      artists
+    );
+
     return {
       site: "RYM",
       url: location.href,
       album,
       artists,
+      creditArtists,
       year,
       tracks,
       anchorEl: titleEl || document.querySelector("h1"),
@@ -691,10 +737,14 @@
                   <td class="rc-missing">未匹配到对应曲目</td>
                   <td><span class="rc-pill rc-pill-red">缺失</span></td>
                   <td>-</td>
+                  <td>-</td>
                 </tr>`;
               }
               const n = pair.ncm;
               const nDur = Core.formatSec(n.durationSec);
+              const srcPill = n.isLicensed
+                ? `<span class="rc-pill rc-pill-blue" title="版权方 ID: ${escapeHtml(String(n.cp))}">版权</span>`
+                : `<span class="rc-pill rc-pill-slate" title="单曲 cp=0（无版权方 ID / 社区补充）">社区</span>`;
               const playBtn = n.playability.playable
                 ? `<a href="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="唤起网易云桌面客户端播放该曲">▶</a>`
                 : `<span style="color:#94a3b8">-</span>`;
@@ -703,6 +753,7 @@
                 <td>${sTitle} <span style="color:#94a3b8">(${sDur})</span></td>
                 <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a> <span style="color:#94a3b8">(${nDur})</span></td>
                 <td>${renderTrackStatusBadge(n.playability)}</td>
+                <td>${srcPill}</td>
                 <td>${playBtn}</td>
               </tr>`;
             })
@@ -710,6 +761,9 @@
         } else {
           rowsHtml = (m.playability.tracks || [])
             .map((n) => {
+              const srcPill = n.isLicensed
+                ? `<span class="rc-pill rc-pill-blue" title="版权方 ID: ${escapeHtml(String(n.cp))}">版权</span>`
+                : `<span class="rc-pill rc-pill-slate" title="单曲 cp=0（无版权方 ID / 社区补充）">社区</span>`;
               const playBtn = n.playability.playable
                 ? `<a href="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="唤起网易云桌面客户端播放该曲">▶</a>`
                 : `<span style="color:#94a3b8">-</span>`;
@@ -718,6 +772,7 @@
                 <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a></td>
                 <td>${Core.formatSec(n.durationSec)}</td>
                 <td>${renderTrackStatusBadge(n.playability)}</td>
+                <td>${srcPill}</td>
                 <td>${playBtn}</td>
               </tr>`;
             })
@@ -726,8 +781,14 @@
 
         const tableHead =
           align && align.sourceCount > 0
-            ? `<tr><th style="width:32px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:88px;">权限</th><th style="width:46px;">播放</th></tr>`
-            : `<tr><th style="width:32px;">#</th><th>网易云曲目</th><th style="width:54px;">时长</th><th style="width:88px;">权限</th><th style="width:46px;">播放</th></tr>`;
+            ? `<tr><th style="width:32px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:82px;">权限</th><th style="width:52px;">来源</th><th style="width:42px;">播放</th></tr>`
+            : `<tr><th style="width:32px;">#</th><th>网易云曲目</th><th style="width:54px;">时长</th><th style="width:82px;">权限</th><th style="width:52px;">来源</th><th style="width:42px;">播放</th></tr>`;
+        const sourcePillCls =
+          m.playability.sourceType === "mixed"
+            ? "rc-pill-amber"
+            : m.playability.sourceType === "licensed"
+            ? "rc-pill-blue"
+            : "rc-pill-slate";
 
         return `
           <div class="rc-card level-${escapeHtml(m.matchLevel)}">
@@ -747,8 +808,8 @@
                 <div class="rc-badges">
                   ${renderPlayabilityPill(m.playability)}
                   <span class="rc-pill rc-pill-slate">最高音质：${escapeHtml(m.playability.bestQualityLabel)}</span>
-                  <span class="rc-pill ${m.playability.hasPositiveCp ? "rc-pill-blue" : "rc-pill-slate"}">${escapeHtml(m.playability.sourceTag)}</span>
-                  ${m.matchedUnderAlias ? `<span class="rc-pill rc-pill-purple">化名/本体归属：${escapeHtml(m.aliasHint)}</span>` : ""}
+                  <span class="rc-pill ${sourcePillCls}">${escapeHtml(m.playability.sourceTag)}</span>
+                  ${m.matchedUnderAlias ? `<span class="rc-pill rc-pill-purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
                   ${m.reasons && m.reasons.length ? `<span class="rc-pill rc-pill-slate">命中途径：${escapeHtml(m.reasons.join(" + "))}</span>` : ""}
                 </div>
                 <div class="rc-card-actions">
@@ -802,6 +863,7 @@
       const res = await engine.detectAlbumResources({
         album: info.album,
         artists: info.artists,
+        creditArtists: info.creditArtists || [],
         discogsArtistId: info.discogsArtistId || "",
         year: info.year,
         tracks: info.tracks,
