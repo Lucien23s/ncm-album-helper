@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.82
+// @version      2.0.83
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -18,6 +18,8 @@
 // @match        https://*.bandcamp.com/album/*
 // @match        https://*.bandcamp.com/track/*
 // @match        https://open.spotify.com/*
+// @match        https://www.albumoftheyear.org/album/*
+// @match        https://albumoftheyear.org/album/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -54,7 +56,7 @@
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
       const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: "2.0.82" };
+      const info = { version: "2.0.83" };
       targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
       window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
     } catch (_) {}

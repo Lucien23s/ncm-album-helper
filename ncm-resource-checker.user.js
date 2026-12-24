@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.0.8
-// @description  在 Discogs / RateYourMusic / Bandcamp / Spotify 专辑页一键检测网易云音乐收录状态、可听权限与曲目对照，支持直连桌面客户端播放
+// @version      1.1.0
+// @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
 // @match        https://www.discogs.com/*master/*
@@ -12,15 +12,18 @@
 // @match        https://*.bandcamp.com/album/*
 // @match        https://*.bandcamp.com/track/*
 // @match        https://open.spotify.com/*
+// @match        https://www.albumoftheyear.org/album/*
+// @match        https://albumoftheyear.org/album/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
+// @grant        GM_cookie
 // @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.0.6
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.1.0
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -28,11 +31,50 @@
 (function () {
   "use strict";
 
-  const CHECKER_VERSION = "1.0.8";
+  const CHECKER_VERSION = "1.1.0";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
+  const COLLECTED_KEY = "ncm_resource_checker_collected_v1";
+  const FOLLOWED_KEY = "ncm_resource_checker_followed_v1";
   const BG_UPDATE_CHECK_COOLDOWN_MS = 10 * 60 * 1000;
+
+  function loadIdSet(storageKey) {
+    try {
+      const raw = typeof GM_getValue === "function" ? GM_getValue(storageKey, "") : "";
+      const arr = raw ? (typeof raw === "string" ? JSON.parse(raw) : raw) : [];
+      return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    } catch (_) {
+      return new Set();
+    }
+  }
+
+  function saveIdSet(storageKey, setObj) {
+    try {
+      if (typeof GM_setValue === "function") {
+        const arr = Array.from(setObj || []).slice(-1000);
+        GM_setValue(storageKey, JSON.stringify(arr));
+      }
+    } catch (_) {}
+  }
+
+  function readNcmCsrfCookie() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof GM_cookie !== "undefined" && GM_cookie && typeof GM_cookie.list === "function") {
+          GM_cookie.list({ domain: "music.163.com", name: "__csrf" }, (cookies, err) => {
+            if (!err && Array.isArray(cookies) && cookies.length && cookies[0] && cookies[0].value) {
+              resolve(String(cookies[0].value).trim());
+              return;
+            }
+            resolve("");
+          });
+          return;
+        }
+      } catch (_) {}
+      resolve("");
+    });
+  }
 
   function loadCheckerSettings() {
     try {
@@ -114,7 +156,18 @@
     });
   }
 
-  const engine = Core.createNcmResourceEngine({ requestFn: gmRequest });
+  const engine = Core.createNcmResourceEngine({
+    requestFn: gmRequest,
+    getCsrfToken: readNcmCsrfCookie,
+    storage: {
+      get: (k) => (typeof GM_getValue === "function" ? GM_getValue(k, "") : ""),
+      set: (k, v) => {
+        try {
+          if (typeof GM_setValue === "function") GM_setValue(k, v);
+        } catch (_) {}
+      },
+    },
+  });
 
   function escapeHtml(str) {
     return String(str ?? "")
@@ -134,6 +187,23 @@
     }
   }
 
+  function isSourceSwitcherInstalled() {
+    try {
+      const uw = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
+      return !!(uw && uw.__NCM_SOURCE_SWITCHER_INSTALLED__);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function formatCompactCount(n) {
+    const num = Number(n);
+    if (!Number.isFinite(num) || num < 0) return "";
+    if (num >= 10000) return `${(num / 10000).toFixed(num >= 100000 ? 0 : 1)}万`;
+    if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+    return String(num);
+  }
+
   function detectSiteKind() {
     const h = String(location.hostname || "").toLowerCase();
     const p = String(location.pathname || "").toLowerCase();
@@ -141,6 +211,7 @@
     if (h.endsWith("rateyourmusic.com") && p.startsWith("/release/")) return "rym";
     if (h.endsWith("bandcamp.com") && /^\/(?:album|track)\//.test(p)) return "bandcamp";
     if (h === "open.spotify.com" && /^\/(?:intl-[a-z-]+\/)?album\/[a-z0-9]+/i.test(p)) return "spotify";
+    if ((h === "www.albumoftheyear.org" || h === "albumoftheyear.org") && /^\/album\/\d+-[^/]+\.php$/i.test(p)) return "aoty";
     return "";
   }
 
@@ -461,12 +532,20 @@
     }
 
     let year = "";
-    for (const tr of infoRows) {
-      const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "");
-      if (/Released/i.test(th)) {
-        const td = String((tr.querySelector("td") && tr.querySelector("td").textContent) || "");
-        const m = td.match(/\b(19\d{2}|20\d{2})\b/);
-        if (m) { year = m[1]; break; }
+    const pubNode = document.querySelector('[itemprop="datePublished"]');
+    if (pubNode) {
+      const rawDate = pubNode.getAttribute("content") || pubNode.getAttribute("datetime") || pubNode.textContent || "";
+      const m = String(rawDate).match(/\b(19\d{2}|20\d{2})\b/);
+      if (m) year = m[1];
+    }
+    if (!year) {
+      for (const tr of infoRows) {
+        const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "");
+        if (/Released/i.test(th)) {
+          const td = String((tr.querySelector("td") && tr.querySelector("td").textContent) || "");
+          const m = td.match(/\b(19\d{2}|20\d{2})\b/);
+          if (m) { year = m[1]; break; }
+        }
       }
     }
 
@@ -565,6 +644,31 @@
       } catch (_) {}
     }
 
+    // Also check JSON-LD MusicAlbum as reliable supplement on Bandcamp
+    const ldList = parseJsonLdObjects();
+    const ldAlbum = ldList.find((x) => x && /MusicAlbum|MusicRecording/i.test(String(x["@type"] || "")));
+    if (ldAlbum) {
+      if (!album && ldAlbum.name) album = String(ldAlbum.name).trim();
+      if (!artists.length && ldAlbum.byArtist) {
+        const ba = Array.isArray(ldAlbum.byArtist) ? ldAlbum.byArtist : [ldAlbum.byArtist];
+        ba.forEach((a) => {
+          const n = String((typeof a === "string" ? a : a && a.name) || "").trim();
+          if (n && !artists.includes(n)) artists.push(n);
+        });
+      }
+      if (!year && ldAlbum.datePublished) year = String(ldAlbum.datePublished).trim();
+      if (!tracks.length && ldAlbum.track && Array.isArray(ldAlbum.track.itemListElement)) {
+        tracks = ldAlbum.track.itemListElement
+          .map((el) => {
+            const item = el && (el.item || el);
+            const title = String((item && item.name) || "").trim();
+            if (!title) return null;
+            return { title, durationSec: parseIsoDurationSec(item && item.duration) };
+          })
+          .filter(Boolean);
+      }
+    }
+
     const h2 = document.querySelector("#name-section h2.trackTitle, h2.trackTitle");
     if (!album && h2) album = getCleanVisibleText(h2);
     if (!artists.length) {
@@ -647,18 +751,123 @@
     };
   }
 
+  function extractAotyPageInfo() {
+    // STRICTLY DOM-ONLY: zero network requests to albumoftheyear.org!
+    const h1 = document.querySelector(".albumHeader h1, h1.albumTitle, .albumHeadline h1");
+    if (!h1) return null;
+    const album = getCleanVisibleText(h1);
+    if (!album) return null;
+
+    const ldList = parseJsonLdObjects();
+    let ldAlbum = null;
+    for (const obj of ldList) {
+      const items = Array.isArray(obj && obj["@graph"]) ? obj["@graph"] : [obj];
+      const hit = items.find((d) => d && [].concat(d["@type"] || []).includes("MusicAlbum"));
+      if (hit) {
+        ldAlbum = hit;
+        break;
+      }
+    }
+
+    const header = h1.closest(".albumHeadline, .albumHeader") || document.querySelector(".albumHeadline, .albumHeader");
+    const artists = [];
+    const pushArt = (raw) => {
+      const n = String(raw || "").replace(/\s+/g, " ").trim();
+      if (n && !artists.includes(n)) artists.push(n);
+    };
+    if (header) {
+      header.querySelectorAll('.artist a[href*="/artist/"], .artistName a[href*="/artist/"]').forEach((a) => pushArt(a.textContent));
+    }
+    if (!artists.length && ldAlbum && ldAlbum.byArtist) {
+      const ba = Array.isArray(ldAlbum.byArtist) ? ldAlbum.byArtist : [ldAlbum.byArtist];
+      ba.forEach((a) => pushArt(typeof a === "string" ? a : a && a.name));
+    }
+    if (!artists.length) {
+      const fallbackArt =
+        (header && header.querySelector(".artist, .artistName")) || document.querySelector('h2.artist a[href*="/artist/"]');
+      if (fallbackArt) pushArt(fallbackArt.textContent);
+    }
+    if (!artists.length) return null;
+
+    let year = "";
+    const infoRows = Array.from(document.querySelectorAll(".albumTopBox.info .detailRow"));
+    const relRow = infoRows.find((r) => /\/\s*release\s*date/i.test(String(r.textContent || "")));
+    const dateSrc = (relRow && relRow.textContent) || (ldAlbum && ldAlbum.datePublished) || "";
+    const ym = String(dateSrc).match(/\b(19\d{2}|20\d{2})\b/);
+    if (ym) year = ym[1];
+
+    // Parse tracklist: supports both .trackListTable and plain numbered <ol> below "Track List" heading
+    const tracks = [];
+    const extractAotyTrackTitle = (cell) => {
+      if (!cell) return "";
+      const link = cell.querySelector('a[href*="/song/"]');
+      const target = link || cell;
+      const clone = target.cloneNode(true);
+      clone
+        .querySelectorAll('.length, .trackRating, .trackNotes, .featuredArtists, a[href*="/artist/"], button, script, style, [hidden]')
+        .forEach((n) => n.remove());
+      return String(clone.textContent || "").replace(/\s+/g, " ").trim();
+    };
+    const tableRows = Array.from(document.querySelectorAll(".trackListTable tr")).filter((tr) =>
+      tr.querySelector("td.trackNumber, td.trackTitle")
+    );
+    if (tableRows.length) {
+      tableRows.forEach((tr) => {
+        const titleCell = tr.querySelector("td.trackTitle, .trackTitle");
+        const title = extractAotyTrackTitle(titleCell);
+        if (!title) return;
+        const lenEl = tr.querySelector(".length, td.trackLength");
+        tracks.push({ title, durationSec: Core.parseDurationToSec(lenEl && lenEl.textContent) });
+      });
+    } else {
+      let ol = null;
+      for (const hd of document.querySelectorAll('.sectionHeading, h2, h3, h4, [role="heading"]')) {
+        if (/^\s*track\s*list\s*$/i.test(String(hd.textContent || "")) && !hd.closest("nav, footer")) {
+          const next = hd.nextElementSibling;
+          if (next) ol = next.matches("ol") ? next : next.querySelector("ol");
+          if (ol) break;
+        }
+      }
+      if (!ol) {
+        const box = document.querySelector(".trackList, #trackList");
+        if (box) ol = box.matches("ol") ? box : box.querySelector("ol");
+      }
+      if (ol) {
+        Array.from(ol.children)
+          .filter((el) => el.matches && el.matches("li"))
+          .forEach((li) => {
+            const title = extractAotyTrackTitle(li);
+            if (!title) return;
+            const lenEl = li.querySelector(".length");
+            tracks.push({ title, durationSec: Core.parseDurationToSec(lenEl && lenEl.textContent) });
+          });
+      }
+    }
+
+    return {
+      site: "AOTY",
+      url: location.href,
+      album,
+      artists,
+      year,
+      tracks,
+      anchorEl: h1,
+    };
+  }
+
   function extractCurrentPageInfo(siteKind) {
     if (siteKind === "discogs") return extractDiscogsPageInfo();
     if (siteKind === "rym") return extractRymPageInfo();
     if (siteKind === "bandcamp") return extractBandcampPageInfo();
     if (siteKind === "spotify") return extractSpotifyPageInfo();
+    if (siteKind === "aoty") return extractAotyPageInfo();
     return null;
   }
 
   function buildUploadHelperHandoffUrl(info) {
     if (!info) return "https://music.163.com/#/wiki/add-album?artistId=104700";
     const qs = new URLSearchParams({ artistId: "104700" });
-    if (info.site === "RYM") {
+    if (info.site === "RYM" || info.site === "AOTY") {
       if (info.album) qs.set("ncmAutoAlbum", info.album);
       if (info.artists && info.artists[0]) qs.set("ncmAutoArtist", info.artists[0]);
     } else if (info.url) {
@@ -766,7 +975,34 @@
     .rc-btn-client:hover { background: #1e293b; border-color: #1e293b; color: #fff; }
     .rc-btn-upload { background: #16a34a; border-color: #16a34a; color: #fff; }
     .rc-btn-upload:hover { background: #15803d; border-color: #15803d; color: #fff; }
+    .rc-btn-switcher { background: #fffbeb; border-color: #f59e0b; color: #b45309; }
+    .rc-btn-switcher:hover { background: #fef3c7; border-color: #d97706; color: #92400e; }
+    .rc-btn-active { background: #fef2f2; border-color: #fca5a5; color: #dc2626; }
+    .rc-btn-active:hover { background: #fee2e2; border-color: #f87171; color: #b91c1c; }
+    .rc-btn-followed { background: #eff6ff; border-color: #93c5fd; color: #1d4ed8; }
+    .rc-btn-followed:hover { background: #dbeafe; border-color: #60a5fa; color: #1e40af; }
+    .rc-btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .rc-btn-xs { padding: 2px 7px; font-size: 11px; }
+
+    .rc-toast {
+      padding: 8px 18px; border-top: 1px solid #e2e8f0; background: #f0fdf4; color: #166534;
+      font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .rc-toast.warn { background: #fffbeb; color: #92400e; }
+    .rc-toast.err { background: #fef2f2; color: #991b1b; }
+    .rc-toast.hidden { display: none !important; }
+    .rc-toast a { color: #1d4ed8; text-decoration: underline; margin-left: 6px; }
+
+    .rc-playlist-list {
+      max-height: 240px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+    }
+    .rc-playlist-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff;
+      cursor: pointer; text-align: left; font-family: inherit; font-size: 12.5px; color: #0f172a;
+    }
+    .rc-playlist-row:hover { border-color: #e60026; background: #fff5f5; }
+    .rc-playlist-meta { font-size: 11px; color: #64748b; }
 
     .rc-status-banner {
       padding: 12px 14px; border-radius: 9px; font-size: 13px; line-height: 1.55;
@@ -857,6 +1093,10 @@
   let lastResult = null;
   let isChecking = false;
   let checkerSettings = loadCheckerSettings();
+  let collectedAlbumIds = loadIdSet(COLLECTED_KEY);
+  let followedArtistIds = loadIdSet(FOLLOWED_KEY);
+  let toastTimer = null;
+  let pendingPlaylistTarget = null; // { title, trackIds }
   let availableUpdateVersion = "";
   let updateBannerDismissed = false;
   let verResetTimer = null;
@@ -1059,10 +1299,32 @@
               <input type="checkbox" id="rcChkSkipPlayConfirm" />
               <span>点击「客户端直接播放」时跳过替换播放列表的确认提示</span>
             </label>
+            <div class="rc-drawer-row" style="justify-content:space-between;padding-top:6px;border-top:1px solid #e2e8f0;">
+              <span id="rcCacheHealthText" class="rc-hint">搜索缓存：-</span>
+              <button type="button" id="rcBtnClearCache" class="rc-btn rc-btn-xs">🗑️ 清空搜索缓存</button>
+            </div>
           </div>
           <div id="rcBody" class="rc-body"></div>
+          <div id="rcToast" class="rc-toast hidden">
+            <span id="rcToastText"></span>
+            <button type="button" id="rcBtnCloseToast" class="rc-btn rc-btn-xs">✕</button>
+          </div>
           <div id="rcFoot" class="rc-foot">
             <div id="rcFootActions" style="display:flex;gap:6px;align-items:center;"></div>
+          </div>
+        </div>
+      </div>
+      <div id="rcPlaylistBackdrop" class="rc-confirm-backdrop hidden">
+        <div class="rc-confirm-box" style="max-width:440px;" role="dialog" aria-label="加入网易云歌单">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <h4 class="rc-confirm-title" id="rcPlaylistTitle">加入网易云歌单</h4>
+            <button type="button" id="rcBtnClosePlaylist" class="rc-btn rc-btn-xs">✕</button>
+          </div>
+          <div id="rcPlaylistHint" class="rc-hint">正在读取你创建的网易云歌单...</div>
+          <div id="rcPlaylistList" class="rc-playlist-list"></div>
+          <div class="rc-drawer-row" style="padding-top:6px;border-top:1px solid #e2e8f0;">
+            <input type="text" id="rcNewPlaylistName" class="rc-input" placeholder="或输入名称新建私密歌单..." />
+            <button type="button" id="rcBtnCreatePlaylist" class="rc-btn rc-btn-primary rc-btn-xs">＋ 新建并加入</button>
           </div>
         </div>
       </div>
@@ -1115,6 +1377,39 @@
     const tokenInput = modalShadow.getElementById("rcInputDiscogsToken");
     const skipConfirmChk = modalShadow.getElementById("rcChkSkipPlayConfirm");
     const settingsMsg = modalShadow.getElementById("rcSettingsMsg");
+    const cacheHealthEl = modalShadow.getElementById("rcCacheHealthText");
+    const toastBar = modalShadow.getElementById("rcToast");
+    const toastText = modalShadow.getElementById("rcToastText");
+
+    const showToast = (msg, tone = "ok", withLoginLink = false) => {
+      if (!toastBar || !toastText) return;
+      toastBar.className = `rc-toast${tone === "warn" ? " warn" : tone === "err" ? " err" : ""}`;
+      toastText.innerHTML =
+        escapeHtml(msg) +
+        (withLoginLink
+          ? `<a href="https://music.163.com/" target="_blank" rel="noopener">去登录网易云网页版 ↗</a>`
+          : "");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastBar.classList.add("hidden"), withLoginLink ? 9000 : 4500);
+    };
+    modalHost._showToast = showToast;
+    modalShadow.getElementById("rcBtnCloseToast").addEventListener("click", () => toastBar.classList.add("hidden"));
+
+    const refreshCacheHealthUi = () => {
+      if (!cacheHealthEl || typeof engine.getSearchHealth !== "function") return;
+      const h = engine.getSearchHealth();
+      cacheHealthEl.textContent =
+        h.cooldownRemainingSec > 0
+          ? `本地缓存 ${h.cacheEntries} 条 · 当前风控冷却剩余 ${h.cooldownRemainingSec} 秒`
+          : `本地缓存 ${h.cacheEntries} 条（命中 ${h.stats.cacheHits} 次）`;
+    };
+
+    modalShadow.getElementById("rcBtnClearCache").addEventListener("click", () => {
+      if (typeof engine.clearSearchCache === "function") engine.clearSearchCache();
+      lastResult = null;
+      refreshCacheHealthUi();
+      showToast("已清空本地搜索缓存并重置冷却状态", "ok");
+    });
 
     modalShadow.getElementById("rcBtnSettings").addEventListener("click", () => {
       const willOpen = settingsDrawer.classList.contains("hidden");
@@ -1125,6 +1420,7 @@
         tokenInput.value = checkerSettings.discogsToken || "";
         tokenInput.type = "password";
         if (skipConfirmChk) skipConfirmChk.checked = !!checkerSettings.skipClientPlayConfirm;
+        refreshCacheHealthUi();
       }
     });
     modalShadow.getElementById("rcBtnToggleToken").addEventListener("click", () => {
@@ -1179,6 +1475,98 @@
     });
     modalHost._openPlayConfirm = openPlayConfirm;
 
+    // Playlist Picker Modal
+    const plBackdrop = modalShadow.getElementById("rcPlaylistBackdrop");
+    const plTitleEl = modalShadow.getElementById("rcPlaylistTitle");
+    const plHintEl = modalShadow.getElementById("rcPlaylistHint");
+    const plListEl = modalShadow.getElementById("rcPlaylistList");
+    const plNewInp = modalShadow.getElementById("rcNewPlaylistName");
+    const plCreateBtn = modalShadow.getElementById("rcBtnCreatePlaylist");
+
+    const closePlaylistPicker = () => {
+      pendingPlaylistTarget = null;
+      if (plBackdrop) plBackdrop.classList.add("hidden");
+    };
+    const commitAddToPlaylist = async (playlistId, playlistName) => {
+      if (!pendingPlaylistTarget || !pendingPlaylistTarget.trackIds.length) return;
+      plHintEl.textContent = `正在加入歌单「${playlistName}」...`;
+      const r = await engine.addTracksToPlaylist(playlistId, pendingPlaylistTarget.trackIds);
+      if (!r.ok) {
+        if (r.needLogin) {
+          closePlaylistPicker();
+          showToast(r.message, "warn", true);
+        } else {
+          plHintEl.textContent = `❌ ${r.message || "加入失败"}`;
+        }
+        return;
+      }
+      closePlaylistPicker();
+      const summary =
+        r.added > 0
+          ? `✅ 已加入歌单「${r.playlistName || playlistName}」（新增 ${r.added} 首${r.skipped ? `，跳过 ${r.skipped} 首已存在` : ""}）`
+          : `ℹ️ 「${r.playlistName || playlistName}」中已包含全部 ${r.skipped} 首曲目`;
+      showToast(summary, "ok");
+    };
+    const openPlaylistPicker = async (title, trackIds) => {
+      const ids = Array.from(new Set((trackIds || []).filter((x) => /^\d+$/.test(String(x || "")))));
+      if (!ids.length) {
+        showToast("没有可加入歌单的曲目", "warn");
+        return;
+      }
+      pendingPlaylistTarget = { title, trackIds: ids };
+      plTitleEl.textContent = `加入歌单：${title}（${ids.length} 首）`;
+      plHintEl.textContent = "正在读取你创建的网易云歌单...";
+      plListEl.innerHTML = "";
+      plNewInp.value = "";
+      plBackdrop.classList.remove("hidden");
+
+      const res = await engine.getUserOwnedPlaylists();
+      if (!res.ok) {
+        if (res.needLogin) {
+          plHintEl.innerHTML = `⚠️ ${escapeHtml(res.message)} <a href="https://music.163.com/" target="_blank" rel="noopener">去登录网易云网页版 ↗</a>`;
+        } else {
+          plHintEl.textContent = `❌ ${res.message || "读取歌单失败"}`;
+        }
+        return;
+      }
+      plHintEl.textContent = `已连接网易云账号：${res.account.nickname}（点击下方歌单直接加入）`;
+      if (!res.playlists.length) {
+        plListEl.innerHTML = `<div class="rc-hint">暂未找到你创建的歌单，可在下方直接新建私密歌单。</div>`;
+        return;
+      }
+      plListEl.innerHTML = res.playlists
+        .map(
+          (pl) => `<button type="button" class="rc-playlist-row" data-pl-id="${escapeHtml(pl.id)}" data-pl-name="${escapeHtml(pl.name)}">
+            <span>${escapeHtml(pl.name)}${pl.isPrivate ? " 🔒" : ""}</span>
+            <span class="rc-playlist-meta">${pl.trackCount} 首</span>
+          </button>`
+        )
+        .join("");
+      plListEl.querySelectorAll(".rc-playlist-row").forEach((btn) => {
+        btn.addEventListener("click", () => commitAddToPlaylist(btn.dataset.plId, btn.dataset.plName));
+      });
+    };
+    modalHost._openPlaylistPicker = openPlaylistPicker;
+    modalShadow.getElementById("rcBtnClosePlaylist").addEventListener("click", closePlaylistPicker);
+    plBackdrop.addEventListener("click", (e) => {
+      if (e.target === plBackdrop) closePlaylistPicker();
+    });
+    plCreateBtn.addEventListener("click", async () => {
+      const name = String(plNewInp.value || "").trim();
+      if (!name) return;
+      plCreateBtn.disabled = true;
+      try {
+        const cr = await engine.createPrivatePlaylist(name);
+        if (!cr.ok) {
+          plHintEl.textContent = `❌ ${cr.message || "新建歌单失败"}`;
+          return;
+        }
+        await commitAddToPlaylist(cr.playlist.id, cr.playlist.name);
+      } finally {
+        plCreateBtn.disabled = false;
+      }
+    });
+
     const runManualSearch = () => {
       const alb = String(modalShadow.getElementById("rcManualAlbum").value || "").trim();
       const art = String(modalShadow.getElementById("rcManualArtist").value || "").trim();
@@ -1209,6 +1597,10 @@
 
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (plBackdrop && !plBackdrop.classList.contains("hidden")) {
+          closePlaylistPicker();
+          return;
+        }
         if (confirmBackdrop && !confirmBackdrop.classList.contains("hidden")) {
           closePlayConfirm();
           return;
@@ -1304,7 +1696,9 @@
     }
 
     if (stateObj.error) {
-      body.innerHTML = `${sourceHtml}<div class="rc-status-banner rc-status-notfound"><span>❌ 检测失败：${escapeHtml(stateObj.error)}</span></div>`;
+      const cls = stateObj.rateLimited ? "rc-status-ambiguous" : "rc-status-notfound";
+      const prefix = stateObj.rateLimited ? "⚠️ " : "❌ 检测失败：";
+      body.innerHTML = `${sourceHtml}<div class="rc-status-banner ${cls}"><span>${prefix}${escapeHtml(stateObj.error)}</span></div>`;
       footActions.innerHTML = "";
       return;
     }
@@ -1359,6 +1753,9 @@
               const playBtn = n.playability.playable
                 ? `<button type="button" data-orpheus-url="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="客户端直接播放该曲（会替换当前播放队列）">▶</button>`
                 : `<span style="color:#94a3b8">-</span>`;
+              const addTrkBtn = n.id
+                ? `<button type="button" data-pl-track-id="${escapeHtml(n.id)}" data-pl-track-title="${escapeHtml(n.title)}" class="rc-btn rc-btn-xs" title="将此单曲加入网易云歌单">＋</button>`
+                : "";
               return `<tr>
                 <td>${pair.source.index}</td>
                 <td>${sTitle} <span style="color:#94a3b8">(${sDur})</span></td>
@@ -1366,7 +1763,7 @@
                 <td>${renderTrackStatusBadge(n.playability)}</td>
                 <td>${renderTrackQualityBadge(n.playability)}</td>
                 <td>${srcPill}</td>
-                <td>${playBtn}</td>
+                <td style="white-space:nowrap;">${playBtn} ${addTrkBtn}</td>
               </tr>`;
             })
             .join("");
@@ -1379,6 +1776,9 @@
               const playBtn = n.playability.playable
                 ? `<button type="button" data-orpheus-url="${escapeHtml(n.orpheusUrl)}" class="rc-btn rc-btn-client rc-btn-xs" title="客户端直接播放该曲（会替换当前播放队列）">▶</button>`
                 : `<span style="color:#94a3b8">-</span>`;
+              const addTrkBtn = n.id
+                ? `<button type="button" data-pl-track-id="${escapeHtml(n.id)}" data-pl-track-title="${escapeHtml(n.title)}" class="rc-btn rc-btn-xs" title="将此单曲加入网易云歌单">＋</button>`
+                : "";
               return `<tr>
                 <td>${n.index}</td>
                 <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a></td>
@@ -1386,7 +1786,7 @@
                 <td>${renderTrackStatusBadge(n.playability)}</td>
                 <td>${renderTrackQualityBadge(n.playability)}</td>
                 <td>${srcPill}</td>
-                <td>${playBtn}</td>
+                <td style="white-space:nowrap;">${playBtn} ${addTrkBtn}</td>
               </tr>`;
             })
             .join("");
@@ -1394,14 +1794,32 @@
 
         const tableHead =
           align && align.sourceCount > 0
-            ? `<tr><th style="width:28px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:40px;">播放</th></tr>`
-            : `<tr><th style="width:28px;">#</th><th>网易云曲目</th><th style="width:50px;">时长</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:40px;">播放</th></tr>`;
+            ? `<tr><th style="width:28px;">#</th><th>当前页曲目</th><th>网易云对应曲目</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:66px;">操作</th></tr>`
+            : `<tr><th style="width:28px;">#</th><th>网易云曲目</th><th style="width:50px;">时长</th><th style="width:74px;">权限</th><th style="width:76px;">音质</th><th style="width:50px;">来源</th><th style="width:66px;">操作</th></tr>`;
         const sourcePillCls =
           m.playability.sourceType === "mixed"
             ? "rc-pill-amber"
             : m.playability.sourceType === "licensed"
             ? "rc-pill-blue"
             : "rc-pill-slate";
+        const subCountHtml =
+          m.stats && m.stats.subCount !== null
+            ? `<span class="rc-pill rc-pill-slate" title="网易云收藏数：${m.stats.subCount.toLocaleString("zh-CN")}">♥ 收藏 ${escapeHtml(formatCompactCount(m.stats.subCount))}</span>`
+            : "";
+        const commentCountHtml =
+          m.stats && m.stats.commentCount !== null
+            ? `<span class="rc-pill rc-pill-slate" title="网易云评论数：${m.stats.commentCount.toLocaleString("zh-CN")}">💬 评论 ${escapeHtml(formatCompactCount(m.stats.commentCount))}</span>`
+            : "";
+        const isCollected = collectedAlbumIds.has(String(m.id));
+        const isFollowed = !!(m.primaryArtistId && followedArtistIds.has(String(m.primaryArtistId)));
+        const switcherInstalled = isSourceSwitcherInstalled();
+        const needsSwitchHint =
+          m.playability.counts.grey > 0 ||
+          (m.playability.bestQualityRank || 0) < 4 ||
+          m.playability.sourceType !== "licensed";
+        const switcherBtnHtml = switcherInstalled
+          ? `<a href="https://music.163.com/#/wiki/album?albumId=${escapeHtml(m.id)}" target="_blank" rel="noopener" class="rc-btn${needsSwitchHint ? " rc-btn-switcher" : ""}" title="前往网易云专辑修改页使用自动换源与批量修改工作台">🛠️ 去换源/改资料</a>`
+          : "";
 
         return `
           <div class="rc-card level-${escapeHtml(m.matchLevel)}">
@@ -1422,12 +1840,18 @@
                   ${renderPlayabilityPill(m.playability)}
                   <span class="rc-pill rc-pill-slate">最高音质：${escapeHtml(m.playability.bestQualityLabel)}</span>
                   <span class="rc-pill ${sourcePillCls}">${escapeHtml(m.playability.sourceTag)}</span>
+                  ${subCountHtml}
+                  ${commentCountHtml}
                   ${m.matchedUnderAlias ? `<span class="rc-pill rc-pill-purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
                 </div>
                 <div class="rc-card-actions">
                   ${m.orpheusUrl ? `<button type="button" data-orpheus-url="${escapeHtml(m.orpheusUrl)}" class="rc-btn rc-btn-client" title="唤起网易云桌面客户端直接播放该专辑（会替换当前播放列表）">▶ 客户端直接播放</button>` : ""}
                   <a href="${escapeHtml(m.webUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-primary">🌐 网页打开专辑</a>
                   ${m.artistWebUrl ? `<a href="${escapeHtml(m.artistWebUrl)}" target="_blank" rel="noopener" class="rc-btn">👤 网易云艺人页</a>` : ""}
+                  <button type="button" class="rc-btn${isCollected ? " rc-btn-active" : ""}" data-collect-album-id="${escapeHtml(m.id)}">${isCollected ? "♥ 已收藏" : "♡ 收藏专辑"}</button>
+                  ${m.primaryArtistId ? `<button type="button" class="rc-btn${isFollowed ? " rc-btn-followed" : ""}" data-follow-artist-id="${escapeHtml(m.primaryArtistId)}" data-follow-artist-name="${escapeHtml(m.primaryArtistName || m.artists[0] || "")}">${isFollowed ? "✓ 已关注艺人" : "＋ 关注艺人"}</button>` : ""}
+                  <button type="button" class="rc-btn" data-pl-album-idx="${idx}">＋ 加入歌单</button>
+                  ${switcherBtnHtml}
                   <button type="button" class="rc-btn" data-toggle-tracks="${idx}">📋 展开曲目对照</button>
                 </div>
               </div>
@@ -1442,13 +1866,76 @@
       })
       .join("");
 
-    body.innerHTML = `${sourceHtml}${cardsHtml}`;
+    const partialBanner = res.rateLimitedPartial
+      ? `<div class="rc-status-banner rc-status-ambiguous"><span>⚠️ 部分补充检索触发了网易云限流冷却，当前仅展示已命中的结果。</span></div>`
+      : "";
+    body.innerHTML = `${sourceHtml}${partialBanner}${cardsHtml}`;
     body.querySelectorAll("button[data-orpheus-url]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const url = btn.dataset.orpheusUrl;
         if (url && modalHost && typeof modalHost._openPlayConfirm === "function") {
           modalHost._openPlayConfirm(url);
         }
+      });
+    });
+    body.querySelectorAll("button[data-collect-album-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.collectAlbumId;
+        const want = !collectedAlbumIds.has(id);
+        btn.disabled = true;
+        try {
+          const r = await engine.setAlbumCollected(id, want);
+          if (!r.ok) {
+            modalHost._showToast(r.message || "收藏操作失败", r.needLogin ? "warn" : "err", !!r.needLogin);
+            return;
+          }
+          if (want) collectedAlbumIds.add(id);
+          else collectedAlbumIds.delete(id);
+          saveIdSet(COLLECTED_KEY, collectedAlbumIds);
+          btn.classList.toggle("rc-btn-active", want);
+          btn.textContent = want ? "♥ 已收藏" : "♡ 收藏专辑";
+          modalHost._showToast(want ? "✅ 已收藏该专辑到网易云音乐" : "已取消收藏该专辑", "ok");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+    body.querySelectorAll("button[data-follow-artist-id]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const id = btn.dataset.followArtistId;
+        const name = btn.dataset.followArtistName || "该艺人";
+        const want = !followedArtistIds.has(id);
+        btn.disabled = true;
+        try {
+          const r = await engine.setArtistFollowed(id, want);
+          if (!r.ok) {
+            modalHost._showToast(r.message || "关注操作失败", r.needLogin ? "warn" : "err", !!r.needLogin);
+            return;
+          }
+          if (want) followedArtistIds.add(id);
+          else followedArtistIds.delete(id);
+          saveIdSet(FOLLOWED_KEY, followedArtistIds);
+          btn.classList.toggle("rc-btn-followed", want);
+          btn.textContent = want ? "✓ 已关注艺人" : "＋ 关注艺人";
+          modalHost._showToast(want ? `✅ 已关注艺人「${name}」` : `已取消关注「${name}」`, "ok");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    });
+    body.querySelectorAll("button[data-pl-album-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const m = res.matches[Number(btn.dataset.plAlbumIdx)];
+        if (!m) return;
+        const trackIds = (m.playability && Array.isArray(m.playability.tracks) ? m.playability.tracks : [])
+          .map((t) => t.id)
+          .filter(Boolean);
+        modalHost._openPlaylistPicker(m.name, trackIds);
+      });
+    });
+    body.querySelectorAll("button[data-pl-track-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        modalHost._openPlaylistPicker(btn.dataset.plTrackTitle || "单曲", [btn.dataset.plTrackId]);
       });
     });
     body.querySelectorAll("button[data-toggle-tracks]").forEach((btn) => {
@@ -1487,7 +1974,7 @@
         },
       });
       if (!res.ok) {
-        renderModalContent(manualInfo, { loading: false, error: res.error || "检测失败" });
+        renderModalContent(manualInfo, { loading: false, error: res.error || "检测失败", rateLimited: !!res.rateLimited });
       } else {
         renderModalContent(manualInfo, { loading: false, result: res });
       }
@@ -1534,7 +2021,7 @@
       });
       lastResult = res;
       if (!res.ok) {
-        renderModalContent(info, { loading: false, error: res.error || "检测失败" });
+        renderModalContent(info, { loading: false, error: res.error || "检测失败", rateLimited: !!res.rateLimited });
       } else {
         renderModalContent(info, { loading: false, result: res });
       }
@@ -1606,12 +2093,14 @@
     setTimeout(() => checkForCheckerUpdate(false, true), 2000);
   }
 
-  // Re-render open modal if Upload Helper announces itself slightly after our script
-  window.addEventListener("ncm-upload-helper:present", () => {
+  // Re-render open modal if Upload Helper or Source Switcher announces itself slightly after our script
+  const onCompanionPresent = () => {
     if (modalShadow && !modalShadow.getElementById("rcBackdrop").classList.contains("hidden") && lastPageInfo && lastResult && !isChecking) {
       renderModalContent(lastPageInfo, { loading: false, result: lastResult });
     }
-  });
+  };
+  window.addEventListener("ncm-upload-helper:present", onCompanionPresent);
+  window.addEventListener("ncm-source-switcher:present", onCompanionPresent);
 
   // Initial mount + SPA route watcher (essential for Spotify & modern Discogs client navigation)
   let lastWatchedUrl = "";

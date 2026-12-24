@@ -13,7 +13,7 @@
 
 👉 **[点击一键安装 `ncm-album-upload-helper.user.js`（专辑上传助手）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js)**
 
-👉 **[点击一键安装 `ncm-resource-checker.user.js`（独立版：网易云资源检测，支持 Discogs / RYM / Bandcamp / Spotify，可直连桌面客户端播放）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js)**
+👉 **[点击一键安装 `ncm-resource-checker.user.js`（独立版：网易云资源检测，支持 Discogs / RYM / Bandcamp / Spotify / AOTY，支持收藏/关注/加歌单与直连桌面客户端播放）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js)**
 
 👉 **[点击一键安装 `ncm-source-switcher.user.js`（独立版：网易云自动换源与百科批量修改助手，在专辑资料修改页一站式批量换源与跨页自动填表）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-source-switcher.user.js)**
 
