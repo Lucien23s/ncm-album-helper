@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.83
+// @version      2.0.84
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -44,8 +44,8 @@
 // @connect      spotifycdn.com
 // @connect      music.163.com
 // @connect      raw.githubusercontent.com
-// @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js
-// @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js
+// @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js
+// @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js
 // ==/UserScript==
 
 (function () {
@@ -56,7 +56,7 @@
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
       const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: "2.0.83" };
+      const info = { version: "2.0.84" };
       targetWin.__NCM_UPLOAD_HELPER_INSTALLED__ = info;
       window.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: info }));
     } catch (_) {}
@@ -736,9 +736,9 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.82";
+  const SCRIPT_VERSION = "2.0.84";
   const SCRIPT_UPDATE_URL =
-    "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
+    "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
   let sessionUpdateCheckResult = null;
   let inFlightUpdateCheck = null;
@@ -4486,7 +4486,7 @@
 
   // --- 4.4 MusicBrainz (Serialized Post-Response Rate-Limiter + Retry-After + Jitter + url-rels) ---
   const MB_HEADERS = {
-    "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION} ( https://github.com/Lucien23s/ncm-album-upload-helper )`,
+    "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION} ( https://github.com/Lucien23s/ncm-album-helper )`,
     Accept: "application/json",
   };
   let mbNextAllowedAt = 0;

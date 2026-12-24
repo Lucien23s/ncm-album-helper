@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.1.1
+// @version      1.1.2
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、官方222语种/26曲风、①②③④格式规范化与标点检测、1:1封面处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -48,10 +48,10 @@
 // @connect      music.163.com
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-resource-core.js?v=1.1.0
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/lib/ncm-source-engines.js?v=1.1.0
-// @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-source-switcher.user.js
-// @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-source-switcher.user.js
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.1.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.1.1
+// @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
+// @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // ==/UserScript==
 
 (function () {
@@ -60,7 +60,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.1.1";
+      : "1.1.2";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
   // ONLY announce presence for NCM Resource Checker and exit immediately (<0.1ms).
@@ -74,7 +74,7 @@
     return;
   }
 
-  const UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-source-switcher.user.js";
+  const UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js";
   const SETTINGS_KEY = "ncm_source_switcher_settings_v1";
   const ARTIST_CACHE_KEY = "ncm_source_switcher_artist_cache_v1";
   const UPDATE_CACHE_KEY = "ncm_source_switcher_update_cache_v1";
