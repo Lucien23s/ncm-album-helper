@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.75
+// @version      2.0.76
 // @description  零依赖纯油猴版：多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -538,6 +538,8 @@
     disabled_builtin_uppercase_words: [],
     track_number_mode: "per_disc", // per_disc (跨碟重置为1) / continuous (跨碟连续递增)
     match_warn_threshold: 95, // 自动填表前整体匹配度警告阈值 (%)
+    default_audio_start_in: "", // "", "music", "downloads", "desktop", "documents"
+    default_audio_dir_name: "", // 已绑定的默认音频起始目录名称（句柄持久化于 IndexedDB）
   };
 
   function storeGet(key, fallback) {
@@ -589,6 +591,10 @@
     merged.track_number_mode = merged.track_number_mode === "continuous" ? "continuous" : "per_disc";
     const thrMatch = Number(merged.match_warn_threshold);
     merged.match_warn_threshold = Number.isFinite(thrMatch) && thrMatch >= 50 && thrMatch <= 100 ? thrMatch : 95;
+    merged.default_audio_start_in = ["", "music", "downloads", "desktop", "documents"].includes(merged.default_audio_start_in)
+      ? merged.default_audio_start_in
+      : "";
+    merged.default_audio_dir_name = String(merged.default_audio_dir_name || "").trim();
     return merged;
   }
 
@@ -602,7 +608,113 @@
     return merged;
   }
 
-  const SCRIPT_VERSION = "2.0.75";
+  const AUDIO_DIR_IDB_NAME = "ncm_helper_fs_v1";
+  const AUDIO_DIR_IDB_STORE = "handles";
+  const AUDIO_DIR_IDB_KEY = "default_audio_dir";
+  const WELL_KNOWN_AUDIO_DIR_LABELS = {
+    music: "系统「音乐」文件夹",
+    downloads: "系统「下载」文件夹",
+    desktop: "系统「桌面」",
+    documents: "系统「文档」文件夹",
+  };
+
+  function getDirectoryPickerWindow(preferredWin = null) {
+    const candidates = [preferredWin, getUiContext().uiWin, window];
+    for (const w of candidates) {
+      try {
+        if (w && typeof w.showDirectoryPicker === "function") return w;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function openAudioDirHandleDb(targetWin = null) {
+    return new Promise((resolve) => {
+      try {
+        const idb = (targetWin && targetWin.indexedDB) || (typeof indexedDB !== "undefined" ? indexedDB : null);
+        if (!idb) {
+          resolve(null);
+          return;
+        }
+        const req = idb.open(AUDIO_DIR_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(AUDIO_DIR_IDB_STORE)) {
+            db.createObjectStore(AUDIO_DIR_IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function loadSavedAudioDirHandle(targetWin = null) {
+    const db = await openAudioDirHandleDb(targetWin);
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AUDIO_DIR_IDB_STORE, "readonly");
+        const req = tx.objectStore(AUDIO_DIR_IDB_STORE).get(AUDIO_DIR_IDB_KEY);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+        tx.oncomplete = () => { try { db.close(); } catch (_) {} };
+        tx.onerror = () => { try { db.close(); } catch (_) {} };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        resolve(null);
+      }
+    });
+  }
+
+  async function saveAudioDirHandle(handle, targetWin = null) {
+    if (!handle) return false;
+    const db = await openAudioDirHandleDb(targetWin);
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AUDIO_DIR_IDB_STORE, "readwrite");
+        tx.objectStore(AUDIO_DIR_IDB_STORE).put(handle, AUDIO_DIR_IDB_KEY);
+        tx.oncomplete = () => {
+          try { db.close(); } catch (_) {}
+          resolve(true);
+        };
+        tx.onerror = () => {
+          try { db.close(); } catch (_) {}
+          resolve(false);
+        };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        resolve(false);
+      }
+    });
+  }
+
+  async function clearSavedAudioDirHandle(targetWin = null) {
+    const db = await openAudioDirHandleDb(targetWin);
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(AUDIO_DIR_IDB_STORE, "readwrite");
+        tx.objectStore(AUDIO_DIR_IDB_STORE).delete(AUDIO_DIR_IDB_KEY);
+        tx.oncomplete = () => {
+          try { db.close(); } catch (_) {}
+          resolve();
+        };
+        tx.onerror = () => {
+          try { db.close(); } catch (_) {}
+          resolve();
+        };
+      } catch (_) {
+        try { db.close(); } catch (__) {}
+        resolve();
+      }
+    });
+  }
+
+  const SCRIPT_VERSION = "2.0.76";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-album-upload-helper.user.js";
 
@@ -1008,6 +1120,11 @@
         osc.start(ctx.currentTime + idx * 0.14);
         osc.stop(ctx.currentTime + idx * 0.14 + 0.12);
       });
+      setTimeout(() => {
+        try {
+          if (typeof ctx.close === "function") ctx.close().catch(() => {});
+        } catch (_) {}
+      }, 1000);
     } catch (_) {}
   }
 
@@ -3125,7 +3242,7 @@
 
   async function searchDiscogs(album, artist, token, maxResults = 3, localContext = null) {
     const hasToken = !!(token && token.trim());
-    const headers = { "User-Agent": "NCMAlbumUploadHelper/2.0.75" };
+    const headers = { "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION}` };
     if (hasToken) {
       headers.Authorization = `Discogs token=${token.trim()}`;
     }
@@ -4345,23 +4462,31 @@
     }
   }
 
-  // --- 4.4 MusicBrainz (Global Rate-Limiter + Retry-After + Jitter + url-rels) ---
+  // --- 4.4 MusicBrainz (Serialized Post-Response Rate-Limiter + Retry-After + Jitter + url-rels) ---
   const MB_HEADERS = {
     "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION} ( https://github.com/Lucien23s/ncm-album-upload-helper )`,
     Accept: "application/json",
   };
   let mbNextAllowedAt = 0;
+  let mbSerialChain = Promise.resolve();
 
-  async function mbWaitTurn(minGapMs = 1150) {
-    const now = Date.now();
-    const wait = Math.max(0, mbNextAllowedAt - now);
-    mbNextAllowedAt = Math.max(now, mbNextAllowedAt) + minGapMs;
-    if (wait > 0) await sleep(wait);
+  function mbRunSerialized(fn, minGapMs = 1250) {
+    const task = mbSerialChain.then(async () => {
+      const wait = Math.max(0, mbNextAllowedAt - Date.now());
+      if (wait > 0) await sleep(wait);
+      try {
+        return await fn();
+      } finally {
+        mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + minGapMs);
+      }
+    });
+    mbSerialChain = task.catch(() => {});
+    return task;
   }
 
   function parseRetryAfterMs(headersStr) {
     const m = String(headersStr || "").match(/^retry-after:\s*(\d+)/im);
-    return m ? Math.min(10000, Math.max(1000, parseInt(m[1], 10) * 1000)) : 0;
+    return m ? Math.min(8000, Math.max(1200, parseInt(m[1], 10) * 1000)) : 0;
   }
 
   function escapeLucene(str) {
@@ -4369,36 +4494,60 @@
   }
 
   async function mbGet(url, retries = 2, opts = {}) {
-    const backoffs = [900, 1300, 1700, 2200, 2600];
-    const baseTimeoutMs = (opts && opts.timeout) || 6500;
+    const backoffs = [1500, 2600, 4000, 5500];
+    const baseTimeoutMs = (opts && opts.timeout) || 7500;
     const deadlineMs = opts && typeof opts.deadlineMs === "number" ? opts.deadlineMs : 0;
+    const diag = opts && opts.diag && typeof opts.diag === "object" ? opts.diag : null;
     let resp = null;
     for (let i = 0; i <= retries; i++) {
-      if (deadlineMs && i > 0 && Date.now() >= deadlineMs - 1000) break;
-      await mbWaitTurn(1100);
-      if (deadlineMs && Date.now() >= deadlineMs - 600) break;
-      const timeoutMs = deadlineMs
-        ? Math.max(2500, Math.min(baseTimeoutMs, deadlineMs - Date.now()))
-        : baseTimeoutMs;
+      if (deadlineMs && i > 0 && Date.now() >= deadlineMs - 1000) {
+        if (diag) diag.budgetExceeded = true;
+        break;
+      }
+      if (deadlineMs && Math.max(0, mbNextAllowedAt - Date.now()) + 1200 > Math.max(0, deadlineMs - Date.now())) {
+        if (diag) diag.budgetExceeded = true;
+        break;
+      }
       try {
-        resp = await gmRequest(url, { headers: MB_HEADERS, anonymous: true, timeout: timeoutMs });
+        resp = await mbRunSerialized(async () => {
+          if (deadlineMs && Date.now() >= deadlineMs - 600) {
+            if (diag) diag.budgetExceeded = true;
+            return null;
+          }
+          const timeoutMs = deadlineMs
+            ? Math.max(3000, Math.min(baseTimeoutMs, deadlineMs - Date.now()))
+            : baseTimeoutMs;
+          return gmRequest(url, { headers: MB_HEADERS, anonymous: true, timeout: timeoutMs });
+        }, 1250);
+        if (!resp) break;
+        if (diag) diag.status = resp.status;
         if (resp.status !== 503 && resp.status !== 429 && resp.status !== 502 && resp.status !== 504) {
           return resp;
         }
+        const raMs = parseRetryAfterMs(resp.headers);
+        const jitter = 200 + Math.floor(Math.random() * 350);
+        const waitMs = Math.min(6500, Math.max(raMs, backoffs[i] || 3000) + jitter);
+        // Always enforce server cooldown even on the last attempt so subsequent requests don't pile into 503
+        mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
         if (i < retries) {
-          const raMs = parseRetryAfterMs(resp.headers);
-          const jitter = 150 + Math.floor(Math.random() * 250);
-          const waitMs = Math.min(3500, Math.max(raMs, backoffs[i] || 1800) + jitter);
-          if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1200) break;
-          mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
-          await sleep(waitMs);
+          if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1500) {
+            if (diag) diag.budgetExceeded = true;
+            break;
+          }
         }
       } catch (e) {
+        const msg = String((e && e.message) || e || "");
+        if (diag) {
+          if (/timeout|超时/i.test(msg)) diag.timedOut = true;
+          else diag.error = msg;
+        }
         if (i >= retries) throw e;
-        const waitMs = (backoffs[i] || 1200) + 150;
-        if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1200) throw e;
+        const waitMs = (backoffs[i] || 1800) + 200;
         mbNextAllowedAt = Math.max(mbNextAllowedAt, Date.now() + waitMs);
-        await sleep(waitMs);
+        if (deadlineMs && Date.now() + waitMs >= deadlineMs - 1500) {
+          if (diag) diag.budgetExceeded = true;
+          throw e;
+        }
       }
     }
     return resp;
@@ -4466,10 +4615,13 @@
 
   async function fetchMbReleaseDetail(mbid, opts = {}) {
     const retries = typeof opts.retries === "number" ? opts.retries : 2;
+    const reqOpts = {};
+    if (opts && typeof opts.deadlineMs === "number") reqOpts.deadlineMs = opts.deadlineMs;
+    if (opts && opts.diag && typeof opts.diag === "object") reqOpts.diag = opts.diag;
     const resp = await mbGet(
       `https://musicbrainz.org/ws/2/release/${mbid}?inc=recordings+artist-credits+labels+release-groups+url-rels&fmt=json`,
       retries,
-      opts && opts.deadlineMs ? { deadlineMs: opts.deadlineMs } : {}
+      reqOpts
     );
     if (!resp || resp.status !== 200) return null;
     const detail = safeJsonParse(resp.text);
@@ -4557,9 +4709,9 @@
     if (cleanArt) exactParts.push(`artist:"${cleanArt}"`);
     const limit = 20;
     const isRetry = !!(opts && opts.isRetry);
-    const searchRetries = isRetry ? 3 : 1;
-    const detailRetries = isRetry ? 2 : 1;
-    const mbBudgetMs = isRetry ? 18000 : 8500;
+    const searchRetries = isRetry ? 3 : 2;
+    const detailRetries = isRetry ? 3 : 2;
+    const mbBudgetMs = isRetry ? 26000 : 16000;
     const deadlineMs = Date.now() + mbBudgetMs;
     const results = [];
     try {
@@ -4638,9 +4790,18 @@
       });
       const topRels = scoredRels.slice(0, maxResults).map((x) => x.rel);
       const coverProbes = [];
+      const detailDiag = { status: 0, timedOut: false, budgetExceeded: false, error: "" };
       for (const rel of topRels) {
-        if (results.length >= 1 && Date.now() >= deadlineMs - 1800) break;
-        const det = await fetchMbReleaseDetail(rel.id, { skipCoverProbe: true, retries: detailRetries, deadlineMs });
+        if (results.length >= 1 && Date.now() >= deadlineMs - 2200) break;
+        const perDiag = { status: 0, timedOut: false, budgetExceeded: false, error: "" };
+        let det = null;
+        try {
+          det = await fetchMbReleaseDetail(rel.id, { skipCoverProbe: true, retries: detailRetries, deadlineMs, diag: perDiag });
+        } catch (err) {
+          const msg = String((err && err.message) || err || "");
+          if (/timeout|超时/i.test(msg)) perDiag.timedOut = true;
+          else perDiag.error = msg;
+        }
         if (det) {
           results.push(det);
           // Overlap Cover Art Archive HEAD probe with the next MB release fetch (zero serial blocking!)
@@ -4649,14 +4810,28 @@
               if (cu) det.cover_url = cu;
             })
           );
+        } else {
+          if (perDiag.status) detailDiag.status = perDiag.status;
+          if (perDiag.timedOut) detailDiag.timedOut = true;
+          if (perDiag.budgetExceeded) detailDiag.budgetExceeded = true;
+          if (perDiag.error && !detailDiag.error) detailDiag.error = perDiag.error;
+          // If MB actively returned 503/429 and remaining budget is tight, avoid piling on more detail calls
+          if ((perDiag.status === 503 || perDiag.status === 429) && Date.now() >= deadlineMs - 4500) break;
         }
       }
       if (coverProbes.length) await Promise.all(coverProbes);
       if (topRels.length && !results.length) {
-        return [
-          [],
-          "MusicBrainz 已搜到版本但拉取详情受限 (HTTP 503)",
-        ];
+        let reason = "拉取详情失败";
+        if (detailDiag.status === 503 || detailDiag.status === 429) {
+          reason = `拉取详情受限 (HTTP ${detailDiag.status}，接口限流或共享代理 IP 繁忙，可稍后点重试)`;
+        } else if (detailDiag.timedOut) {
+          reason = "拉取详情超时（服务器响应较慢，可点重试单独拉取）";
+        } else if (detailDiag.budgetExceeded) {
+          reason = "单次检索耗时超限（可点重试单独拉取详情）";
+        } else if (detailDiag.status) {
+          reason = `拉取详情受限 (HTTP ${detailDiag.status})`;
+        }
+        return [[], `MusicBrainz 已搜到版本但${reason}`];
       }
       return [results, null];
     } catch (e) {
@@ -6024,7 +6199,7 @@
   async function rescueDiscogsByTrack(album, artist, trackQueries, token, localProfile = null) {
     if (!token || !token.trim()) return [];
     const headers = {
-      "User-Agent": "NCMAlbumUploadHelper/2.0.75",
+      "User-Agent": `NCMAlbumUploadHelper/${SCRIPT_VERSION}`,
       Authorization: `Discogs token=${token.trim()}`,
     };
     const picked = [];
@@ -10580,6 +10755,36 @@
     return collected;
   }
 
+  async function collectFilesFromDirectoryHandle(dirHandle, maxDepth = 8, maxFiles = 600) {
+    if (!dirHandle || typeof dirHandle.values !== "function") return [];
+    const collected = [];
+    const rootPrefix = dirHandle.name ? `${dirHandle.name}/` : "";
+    const walk = async (handle, prefix, depth) => {
+      if (!handle || depth > maxDepth || collected.length >= maxFiles) return;
+      for await (const entry of handle.values()) {
+        if (collected.length >= maxFiles) break;
+        if (!entry) continue;
+        if (entry.kind === "file") {
+          const ext = getExt(entry.name || "");
+          if (!LOSSLESS_EXTS.has(ext) && !LOSSY_EXTS.has(ext) && !IMAGE_EXTS.has(ext) && ext !== ".cue") {
+            continue;
+          }
+          try {
+            const file = await entry.getFile();
+            if (file) {
+              file._relPath = `${prefix}${entry.name}`;
+              collected.push(file);
+            }
+          } catch (_) {}
+        } else if (entry.kind === "directory") {
+          await walk(entry, `${prefix}${entry.name}/`, depth + 1);
+        }
+      }
+    };
+    await walk(dirHandle, rootPrefix, 0);
+    return collected;
+  }
+
   async function scanLocalFolderFiles(fileList, existingTracks) {
     const files = Array.from(fileList || []);
     const warnings = [];
@@ -11528,10 +11733,214 @@
     return null;
   }
 
+  class AutofillAbortedError extends Error {
+    constructor() {
+      super("已手动停止自动填表");
+      this.name = "AutofillAbortedError";
+    }
+  }
+
+  function checkAutofillAbort(shouldAbort) {
+    if (typeof shouldAbort === "function" && shouldAbort()) {
+      throw new AutofillAbortedError();
+    }
+  }
+
+  function isArtistBindingLinked(a) {
+    return !!(a && a.ncm_id && !a.unlinked && String(a.ncm_id).trim());
+  }
+
+  function normArtistBindingNames(a) {
+    if (!a) return [];
+    const out = [];
+    const n1 = String(a.name || "").trim().toLowerCase();
+    const n2 = String(a.ncm_name || "").trim().toLowerCase();
+    if (n1) out.push(n1);
+    if (n2 && n2 !== n1) out.push(n2);
+    return out;
+  }
+
+  function isSameArtistBinding(a, b) {
+    if (!a || !b) return false;
+    const aLinked = isArtistBindingLinked(a);
+    const bLinked = isArtistBindingLinked(b);
+    if (aLinked && bLinked) {
+      return String(a.ncm_id).trim() === String(b.ncm_id).trim();
+    }
+    if (!aLinked && !bLinked) {
+      const na = String(a.name || "").trim().toLowerCase();
+      const nb = String(b.name || "").trim().toLowerCase();
+      return !!(na && nb && na === nb);
+    }
+    return false;
+  }
+
+  function findMatchingArtistIndex(list, binding, excludeIdx = -1) {
+    const arr = Array.isArray(list) ? list : [];
+    if (!binding) return { index: -1, kind: "none" };
+    for (let i = 0; i < arr.length; i++) {
+      if (i === excludeIdx) continue;
+      if (isSameArtistBinding(arr[i], binding)) {
+        return { index: i, kind: "exact" };
+      }
+    }
+    const bLinked = isArtistBindingLinked(binding);
+    const bNames = normArtistBindingNames(binding);
+    if (bNames.length) {
+      for (let i = 0; i < arr.length; i++) {
+        if (i === excludeIdx) continue;
+        const aLinked = isArtistBindingLinked(arr[i]);
+        if (aLinked === bLinked) continue;
+        const aNames = normArtistBindingNames(arr[i]);
+        if (aNames.some((n) => bNames.includes(n))) {
+          return { index: i, kind: bLinked ? "upgrade-unlinked" : "covered-by-linked" };
+        }
+      }
+    }
+    return { index: -1, kind: "none" };
+  }
+
+  function dedupeArtistBindings(list) {
+    const out = [];
+    for (const item of list || []) {
+      if (!item) continue;
+      const m = findMatchingArtistIndex(out, item, -1);
+      if (m.kind === "exact" || m.kind === "covered-by-linked") continue;
+      if (m.kind === "upgrade-unlinked") {
+        out[m.index] = item;
+      } else {
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  function upsertArtistBinding(list, binding, editIndex = -1) {
+    const next = Array.isArray(list) ? list.slice() : [];
+    if (!binding) return { list: next, action: "noop" };
+    if (editIndex >= 0 && editIndex < next.length) {
+      const m = findMatchingArtistIndex(next, binding, editIndex);
+      if (m.kind === "exact" || m.kind === "covered-by-linked") {
+        next.splice(editIndex, 1);
+        return { list: next, action: "merged" };
+      }
+      if (m.kind === "upgrade-unlinked") {
+        next[m.index] = binding;
+        next.splice(editIndex, 1);
+        return { list: next, action: "merged" };
+      }
+      next[editIndex] = binding;
+      return { list: next, action: "updated" };
+    }
+    const m = findMatchingArtistIndex(next, binding, -1);
+    if (m.kind === "exact" || m.kind === "covered-by-linked") {
+      return { list: next, action: "duplicate" };
+    }
+    if (m.kind === "upgrade-unlinked") {
+      next[m.index] = binding;
+      return { list: next, action: "upgraded" };
+    }
+    next.push(binding);
+    return { list: next, action: "added" };
+  }
+
+  function stringListsEqual(aList, bList) {
+    if ((aList || []).length !== (bList || []).length) return false;
+    const sa = [...(aList || [])].sort();
+    const sb = [...(bList || [])].sort();
+    return sa.every((v, i) => v === sb[i]);
+  }
+
   function clickAntTrigger(trigger) {
     trigger.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
     trigger.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
     trigger.click();
+  }
+
+  function clickRemoveIconReliably(btn) {
+    if (!btn) return;
+    try {
+      btn.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      btn.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      btn.click();
+    } catch (_) {}
+  }
+
+  function getAntSelectDisplayTexts(selBox) {
+    if (!selBox) return [];
+    const tags = getAntSelectTagItems(selBox).map((t) => t.text).filter(Boolean);
+    if (tags.length) return tags;
+    const single = selBox.querySelector(".ant-select-selection-item, .ant-select-selection-selected-value");
+    if (single) {
+      const txt = String(single.innerText || single.textContent || "").trim();
+      if (txt) return [txt];
+    }
+    return [];
+  }
+
+  function isAntSelectOptionAlreadySelected(selBox, optionText, strictExact = false) {
+    const cur = getAntSelectDisplayTexts(selBox);
+    if (!cur.length) return false;
+    const target = String(optionText || "").trim();
+    if (!target) return false;
+    if (strictExact) return cur.some((t) => t === target);
+    const low = target.toLowerCase();
+    return cur.some((t) => t === target || t.toLowerCase() === low);
+  }
+
+  function findDropdownForSelectField(selBox, isLanguageField = false) {
+    const inp = selBox && selBox.querySelector("input");
+    try {
+      const ctrlId = inp && (inp.getAttribute("aria-controls") || inp.getAttribute("aria-owns"));
+      if (ctrlId) {
+        const ctrlEl = document.getElementById(ctrlId);
+        const ownedDd = ctrlEl && (ctrlEl.closest(".ant-select-dropdown") || ctrlEl);
+        if (
+          ownedDd &&
+          !ownedDd.classList.contains("ant-select-dropdown-hidden") &&
+          !ownedDd.classList.contains("ant-slide-up-leave") &&
+          isElVisible(ownedDd)
+        ) {
+          return ownedDd;
+        }
+      }
+    } catch (_) {}
+    const list = Array.from(document.querySelectorAll(".ant-select-dropdown")).filter(
+      (d) =>
+        !d.classList.contains("ant-select-dropdown-hidden") &&
+        !d.classList.contains("ant-slide-up-leave") &&
+        isElVisible(d)
+    );
+    if (!list.length) return null;
+    if (isLanguageField) {
+      const treeDds = list.filter((d) => d.classList.contains("ant-select-tree-dropdown") || d.querySelector(".ant-select-tree"));
+      if (treeDds.length) return treeDds[treeDds.length - 1];
+    } else {
+      const nonTreeDds = list.filter((d) => !d.classList.contains("ant-select-tree-dropdown"));
+      if (nonTreeDds.length) return nonTreeDds[nonTreeDds.length - 1];
+    }
+    return list[list.length - 1] || null;
+  }
+
+  function isDropdownOptionElementSelected(el) {
+    if (!el) return false;
+    if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-checked") === "true") return true;
+    if (
+      el.classList.contains("ant-select-item-option-selected") ||
+      el.classList.contains("ant-select-dropdown-menu-item-selected") ||
+      el.classList.contains("ant-select-tree-node-selected")
+    ) {
+      return true;
+    }
+    const treeNode = el.closest && el.closest(".ant-select-tree-treenode");
+    if (
+      treeNode &&
+      (treeNode.classList.contains("ant-select-tree-treenode-checkbox-checked") ||
+        treeNode.classList.contains("ant-select-tree-treenode-selected"))
+    ) {
+      return true;
+    }
+    return false;
   }
 
   function safeDismissDropdown(rootScope = document) {
@@ -11646,97 +12055,150 @@
       return false;
     }
 
-    const getVisibleDropdown = () => {
-      const list = Array.from(document.querySelectorAll(".ant-select-dropdown")).filter(
-        (d) => !d.classList.contains("ant-select-dropdown-hidden") && isElVisible(d)
-      );
-      return list[list.length - 1] || null;
-    };
-
-    // Only click trigger if this select is not already open (prevents toggling multi-select closed on 2nd tag!)
-    const alreadyOpen = selBox && selBox.classList.contains("ant-select-open") && !!getVisibleDropdown();
-    if (!alreadyOpen) {
-      trigger.scrollIntoView({ block: "center" });
-      await sleep(120);
-      clickAntTrigger(trigger);
-      await sleep(450);
-    }
-
-    const dd = getVisibleDropdown();
-    if (!dd) {
-      logFn(`  [提示] 下拉框「${labelText}」未展开`);
-      return false;
-    }
-
     const isLanguageField = labelText === "语种";
     const isChineseSub = isLanguageField && NCM_CHINESE_SUB_SET.has(optionText);
-    const searchInp = isLanguageField ? selBox?.querySelector('input[type="search"], input') : null;
-    let usedTreeSearch = false;
 
-    if (isLanguageField && searchInp) {
-      // Typing into Ant Design TreeSelect search box filters immediately to matching nodes
-      // (e.g. "国语" -> ["华语", "国语", "孟加拉国语"], or "冰岛语" -> ["冰岛语"]) without scrolling 200 rows.
-      setReactInputValue(searchInp, optionText);
-      usedTreeSearch = true;
-      await sleep(320);
+    // If this exact option is already selected, do NOT click it again (avoids toggling it OFF in multi-select!)
+    if (isAntSelectOptionAlreadySelected(selBox, optionText, isLanguageField)) {
+      return true;
     }
 
-    const activeDd = getVisibleDropdown() || dd;
+    const searchInp = isLanguageField ? selBox?.querySelector('input[type="search"], input') : null;
+    const canSearchInput = !!(
+      isLanguageField &&
+      searchInp &&
+      !searchInp.readOnly &&
+      !searchInp.disabled &&
+      searchInp.type !== "hidden"
+    );
 
-    if (isLanguageField) {
-      if (isChineseSub) {
-        // Ensure closed 华语 switcher is expanded so its 23 secondary children are visible
-        const closedSw = Array.from(activeDd.querySelectorAll(".ant-select-tree-switcher_close")).filter(isElVisible);
-        if (closedSw.length) {
-          closedSw.forEach((sw) => sw.click());
-          await sleep(300);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      // Only click trigger if this select is not already open (prevents toggling multi-select closed on 2nd tag!)
+      let dd =
+        selBox && selBox.classList.contains("ant-select-open")
+          ? findDropdownForSelectField(selBox, isLanguageField)
+          : null;
+      if (!dd) {
+        trigger.scrollIntoView({ block: "center" });
+        await sleep(120);
+        clickAntTrigger(trigger);
+        dd = await waitForCondition(() => findDropdownForSelectField(selBox, isLanguageField), 2000, 80);
+      }
+      if (!dd) {
+        if (attempt === 0) {
+          safeDismissDropdown(rootScope);
+          await sleep(220);
+          continue;
         }
-      } else if (!usedTreeSearch) {
-        // Collapse expanded 华语 branch when not targeting a Chinese secondary dialect
-        const openSw = Array.from(activeDd.querySelectorAll(".ant-select-tree-switcher_open")).filter(isElVisible);
-        if (openSw.length) {
-          openSw.forEach((sw) => sw.click());
-          await sleep(300);
+        logFn(`  [提示] 下拉框「${labelText}」未展开`);
+        return false;
+      }
+
+      let usedTreeSearch = false;
+      if (canSearchInput) {
+        // Typing into Ant Design TreeSelect search box filters immediately to matching nodes
+        // (e.g. "国语" -> ["华语", "国语", "孟加拉国语"], or "冰岛语" -> ["冰岛语"]) without scrolling 200 rows.
+        setReactInputValue(searchInp, optionText);
+        usedTreeSearch = true;
+        await sleep(320);
+      }
+
+      const activeDd = findDropdownForSelectField(selBox, isLanguageField) || dd;
+
+      if (isLanguageField) {
+        if (isChineseSub) {
+          // Ensure closed 华语 switcher is expanded so its 23 secondary children are visible
+          const closedSw = Array.from(activeDd.querySelectorAll(".ant-select-tree-switcher_close")).filter(isElVisible);
+          if (closedSw.length) {
+            closedSw.forEach((sw) => sw.click());
+            await sleep(300);
+          }
+        } else if (!usedTreeSearch) {
+          // Collapse expanded 华语 branch when not targeting a Chinese secondary dialect
+          const openSw = Array.from(activeDd.querySelectorAll(".ant-select-tree-switcher_open")).filter(isElVisible);
+          if (openSw.length) {
+            openSw.forEach((sw) => sw.click());
+            await sleep(300);
+          }
         }
       }
-    }
 
-    const maxScrollSteps = isLanguageField ? 45 : 14;
-    for (let step = 0; step < maxScrollSteps; step++) {
-      const curDd = getVisibleDropdown() || activeDd;
-      const items = Array.from(
-        curDd.querySelectorAll(
-          '.ant-select-tree-node-content-wrapper, .ant-select-item-option, .ant-select-dropdown-menu-item, li[role="option"], [role="option"]'
-        )
-      ).filter(isElVisible);
+      const maxScrollSteps = isLanguageField ? 45 : 14;
+      let hitFound = false;
+      for (let step = 0; step < maxScrollSteps; step++) {
+        const curDd = findDropdownForSelectField(selBox, isLanguageField) || activeDd;
+        const items = Array.from(
+          curDd.querySelectorAll(
+            '.ant-select-tree-node-content-wrapper, .ant-select-item-option, .ant-select-dropdown-menu-item, li[role="option"], [role="option"]'
+          )
+        ).filter(isElVisible);
 
-      const optLow = String(optionText || "").trim().toLowerCase();
-      // For 语种 (TreeSelect), STRICT exact equality only!
-      // Prevents "国语" from ever mis-matching parent "华语" or substring "孟加拉国语".
-      let hit = items.find((el) => (el.innerText || "").trim() === optionText);
-      if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().toLowerCase() === optLow);
-      if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().startsWith(optionText));
-      if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().includes(optionText));
-      if (hit) {
-        hit.scrollIntoView({ block: "nearest" });
-        hit.click();
-        await sleep(300);
-        if (usedTreeSearch && searchInp) {
-          try { setReactInputValue(searchInp, ""); } catch (_) {}
+        const optLow = String(optionText || "").trim().toLowerCase();
+        // For 语种 (TreeSelect), STRICT exact equality only!
+        // Prevents "国语" from ever mis-matching parent "华语" or substring "孟加拉国语".
+        let hit = items.find((el) => (el.innerText || "").trim() === optionText);
+        if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().toLowerCase() === optLow);
+        if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().startsWith(optionText));
+        if (!hit && !isLanguageField) hit = items.find((el) => (el.innerText || "").trim().includes(optionText));
+        if (hit) {
+          hitFound = true;
+          if (!isDropdownOptionElementSelected(hit)) {
+            hit.scrollIntoView({ block: "nearest" });
+            hit.click();
+          }
+          let landed = await waitForCondition(
+            () => isAntSelectOptionAlreadySelected(selBox, optionText, isLanguageField),
+            850,
+            90
+          );
+          // Ant Design checkable TreeSelect fallback: click sibling checkbox if clicking content wrapper didn't commit
+          if (!landed && isLanguageField) {
+            const treeNode = hit.closest && hit.closest(".ant-select-tree-treenode");
+            const cb = treeNode && treeNode.querySelector(".ant-select-tree-checkbox");
+            if (cb && isElVisible(cb)) {
+              cb.click();
+              landed = await waitForCondition(
+                () => isAntSelectOptionAlreadySelected(selBox, optionText, isLanguageField),
+                750,
+                90
+              );
+            }
+          }
+          if (usedTreeSearch && searchInp) {
+            try { setReactInputValue(searchInp, ""); } catch (_) {}
+          }
+          if (landed || !isLanguageField) {
+            await sleep(160);
+            return true;
+          }
+          break;
         }
+
+        const scroller = curDd.querySelector(".ant-select-tree-list-holder, .rc-virtual-list-holder, .ant-select-dropdown-menu");
+        if (scroller && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 4) {
+          scroller.scrollTop += Math.max(160, Math.floor(scroller.clientHeight * 0.75));
+          await sleep(180);
+        } else {
+          break;
+        }
+      }
+
+      if (usedTreeSearch && searchInp) {
+        try { setReactInputValue(searchInp, ""); } catch (_) {}
+      }
+      if (isAntSelectOptionAlreadySelected(selBox, optionText, isLanguageField)) {
         return true;
       }
-
-      const scroller = curDd.querySelector(".ant-select-tree-list-holder, .rc-virtual-list-holder, .ant-select-dropdown-menu");
-      if (scroller && scroller.scrollTop + scroller.clientHeight < scroller.scrollHeight - 4) {
-        scroller.scrollTop += Math.max(160, Math.floor(scroller.clientHeight * 0.75));
-        await sleep(180);
-      } else {
-        break;
+      if (attempt === 0) {
+        safeDismissDropdown(rootScope);
+        await sleep(240);
+        // Reset scroll position before retry
+        if (!hitFound && isLanguageField) {
+          const resetDd = findDropdownForSelectField(selBox, isLanguageField);
+          const sc = resetDd && resetDd.querySelector(".ant-select-tree-list-holder, .rc-virtual-list-holder");
+          if (sc) sc.scrollTop = 0;
+        }
       }
-    }
-    if (usedTreeSearch && searchInp) {
-      try { setReactInputValue(searchInp, ""); } catch (_) {}
     }
     logFn(`  [提示] 「${labelText}」未匹配到选项「${optionText}」`);
     return false;
@@ -11884,12 +12346,14 @@
   }
 
   async function fillNcmArtistSelect(containerRoot, artists, logFn = () => {}, rootScope = document, opts = {}) {
-    if (!artists || !artists.length) return true;
+    const uniqueArtists = dedupeArtistBindings(artists || []);
+    if (!uniqueArtists.length) return true;
     const selBox = containerRoot?.closest(".ant-select") || containerRoot;
     const trigger = selBox?.querySelector(".ant-select-selector, .ant-select-selection") || selBox;
     const inp = selBox?.querySelector("input");
     if (!trigger || !inp) return false;
 
+    const shouldAbort = opts && opts.shouldAbort;
     const scopeLabel = String((opts && opts.scopeLabel) || "艺人").trim();
     const failedCollector = opts && Array.isArray(opts.failedCollector) ? opts.failedCollector : null;
     const idTimeoutMs = Number((opts && opts.idTimeoutMs) || 6000);
@@ -11911,7 +12375,7 @@
       const tags = getAntSelectTagItems(selBox);
       for (let idx = tags.length - 1; idx >= startIdx; idx--) {
         if (isLikelyRawNumericArtistTag(tags[idx].text, art) && tags[idx].rmBtn) {
-          tags[idx].rmBtn.click();
+          clickRemoveIconReliably(tags[idx].rmBtn);
           removed = true;
           await sleep(200);
         }
@@ -11920,7 +12384,8 @@
     };
 
     let anyOk = false;
-    for (const art of artists) {
+    for (const art of uniqueArtists) {
+      checkAutofillAbort(shouldAbort);
       const isLinked = !!(art && art.ncm_id && !art.unlinked);
       const idStr = isLinked ? String(art.ncm_id).trim() : "";
       const displayName = String((art && (art.ncm_name || art.name)) || idStr || "").trim();
@@ -11937,6 +12402,7 @@
 
         let selected = false;
         for (let ai = 0; ai < attempts.length; ai++) {
+          checkAutofillAbort(shouldAbort);
           const att = attempts[ai];
           const beforeTags = getAntSelectTagItems(selBox);
           const beforeTexts = beforeTags.map((t) => t.text);
@@ -12263,8 +12729,9 @@
     installNcmCropGuard(document);
   }
 
-  async function uploadNcmCoverFile(coverFile, logFn) {
+  async function uploadNcmCoverFile(coverFile, logFn, shouldAbort = null) {
     if (!coverFile) return false;
+    checkAutofillAbort(shouldAbort);
     ensureNcmAntiStallHooks();
     const selectors = [
       '[class*="imgContainer___"] input[type="file"][accept*=".jpg"]',
@@ -12301,6 +12768,7 @@
     let lastPctAt = Date.now();
     let stallLogged = false;
     while (Date.now() < openDeadline) {
+      checkAutofillAbort(shouldAbort);
       const m = Array.from(document.querySelectorAll(".ant-modal, [role='dialog']")).find(isElVisible);
       if (m) {
         const cropper = m.querySelector(".cropper-container");
@@ -12360,6 +12828,7 @@
     let slowLogged = false;
     let retriedOnce = false;
     while (Date.now() < confirmDeadline) {
+      checkAutofillAbort(shouldAbort);
       await sleep(300);
       if (!modal.isConnected || !isElVisible(modal)) {
         logFn("已自动确认「编辑专辑照片」1:1 裁剪弹窗");
@@ -12523,7 +12992,8 @@
     return { ok: false, how: "" };
   }
 
-  async function uploadDiscTracksNative(discIdx, tracks, logFn, failedArtistCollector = null) {
+  async function uploadDiscTracksNative(discIdx, tracks, logFn, failedArtistCollector = null, shouldAbort = null) {
+    checkAutofillAbort(shouldAbort);
     const findButtonsByText = (regex) => {
       const matches = Array.from(document.querySelectorAll("button, a, label, span, div")).filter((el) => {
         if (!isElVisible(el)) return false;
@@ -12590,6 +13060,7 @@
     const uploadedTracks = [];
 
     for (let ti = 0; ti < tracks.length; ti++) {
+      checkAutofillAbort(shouldAbort);
       const t = tracks[ti];
       if (!t._file) {
         logFn(`  [跳过] Disc ${String(discIdx).padStart(2, "0")} #${t.track_number} ${t.title}（未绑定本地音频）`);
@@ -12634,17 +13105,38 @@
     }
 
     if (uploadedTracks.length) {
-      await renameUploadedTracksNative(discIdx, uploadedTracks, logFn, failedArtistCollector);
+      await renameUploadedTracksNative(discIdx, uploadedTracks, logFn, failedArtistCollector, shouldAbort);
     }
   }
 
   function clearAntSelectTags(selBox) {
     if (!selBox) return;
     const rmBtns = Array.from(selBox.querySelectorAll(".ant-select-selection-item-remove, .ant-select-selection__choice__remove"));
-    rmBtns.forEach((b) => b.click());
+    rmBtns.forEach((b) => clickRemoveIconReliably(b));
   }
 
-  async function renameUploadedTracksNative(discIdx, tracks, logFn, failedArtistCollector = null) {
+  function collectModalValidationErrors(modal) {
+    if (!modal) return [];
+    return Array.from(modal.querySelectorAll(".ant-form-item-explain-error, .ant-form-explain"))
+      .filter(isElVisible)
+      .map((el) => String(el.innerText || el.textContent || "").trim())
+      .filter(Boolean);
+  }
+
+  async function closeModalSafely(modal) {
+    if (!modal || !modal.isConnected || !isElVisible(modal)) return true;
+    const cancelBtn =
+      Array.from(modal.querySelectorAll(".ant-modal-footer button, button")).find(
+        (b) => isElVisible(b) && /^\s*取\s*消\s*$/.test((b.innerText || "").trim())
+      ) || modal.querySelector(".ant-modal-close");
+    if (cancelBtn) {
+      cancelBtn.click();
+      return !!(await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 2200, 120));
+    }
+    return false;
+  }
+
+  async function renameUploadedTracksNative(discIdx, tracks, logFn, failedArtistCollector = null, shouldAbort = null) {
     await waitForCondition(() => getDiscRowCount(discIdx) >= tracks.length, 5000, 200);
     await sleep(300);
     const wrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
@@ -12660,9 +13152,11 @@
     let renamed = 0;
 
     for (let i = 0; i < Math.min(rows.length, tracks.length); i++) {
+      checkAutofillAbort(shouldAbort);
       const t = tracks[i];
       const targetTitle = String(t.title || "").trim();
       if (!targetTitle) continue;
+      const trackScopeLabel = `Disc ${String(discIdx).padStart(2, "0")} #${String(t.track_number || i + 1).padStart(2, "0")} ${targetTitle}`;
 
       const row = rows[i];
       row.scrollIntoView({ block: "center" });
@@ -12709,64 +13203,117 @@
           setReactInputValue(mInp, targetTitle);
           await sleep(180);
 
-          // Optional per-track custom artists (for VA albums or featured artists)
-          if (t._custom_artists && t.artists && t.artists.length) {
+          // Artists: fill when track has custom artists OR when NetEase failed to inherit any artist into the modal
+          if (t.artists && t.artists.length) {
             const artField =
               findFormFieldByLabel("艺人", ["artistIds", "artistRepVos"], modal) ||
               findFormFieldByLabel("歌手", [], modal);
             if (artField) {
               const selBox = artField.closest(".ant-select") || artField;
-              await clearAntSelectTagsAsync(selBox);
-              await sleep(150);
-              const trackScopeLabel = `Disc ${String(discIdx).padStart(2, "0")} #${String(t.track_number || i + 1).padStart(2, "0")} ${targetTitle}`;
-              await fillNcmArtistSelect(selBox, t.artists, logFn, modal, {
-                scopeLabel: trackScopeLabel,
-                failedCollector: failedArtistCollector,
-              });
+              const existingArtTags = getAntSelectTagItems(selBox);
+              if (t._custom_artists || existingArtTags.length === 0) {
+                if (existingArtTags.length > 0) {
+                  await clearAntSelectTagsAsync(selBox);
+                  await sleep(160);
+                } else if (!t._custom_artists) {
+                  logFn(`  [补填] ${trackScopeLabel} 弹窗内未继承艺人，已自动补填`);
+                }
+                await fillNcmArtistSelect(selBox, t.artists, logFn, modal, {
+                  scopeLabel: trackScopeLabel,
+                  failedCollector: failedArtistCollector,
+                  shouldAbort,
+                });
+              }
             }
           }
 
-          // Optional per-track custom languages (multi-select; clear inherited tags first to avoid "纯音乐只能单独存在" conflict)
-          const customLangs = normalizeLanguageList(t.languages || t.language, []);
-          if (t._custom_language && customLangs.length) {
+          // Languages: ALWAYS verify modal's actual tags against expected track languages (custom OR inherited!)
+          // Fixes NetEase failing to inherit album language (e.g. "纯音乐") into batch-uploaded tracks.
+          const expectedLangs = normalizeLanguageList(t.languages || t.language, []);
+          const fillModalLanguages = async (forceRefill = false) => {
+            if (!expectedLangs.length) return true;
             const lField = findFormFieldByLabel("语种", ["language"], modal);
-            if (lField) {
-              const lBox = lField.closest(".ant-select") || lField;
-              await clearAntSelectTagsAsync(lBox);
-              await sleep(150);
+            if (!lField) return false;
+            const lBox = lField.closest(".ant-select") || lField;
+            const curLangs = getAntSelectDisplayTexts(lBox);
+            if (!forceRefill && stringListsEqual(curLangs, expectedLangs)) return true;
+            if (!t._custom_language && !forceRefill && curLangs.length === 0) {
+              logFn(`  [补填] ${trackScopeLabel} 未自动继承语种，正在补填：${expectedLangs.join(" / ")}`);
             }
-            for (const lang of customLangs) {
-              await selectNcmDropdown("语种", lang, ["language"], logFn, modal);
+            if (curLangs.length > 0) {
+              await clearAntSelectTagsAsync(lBox);
+              await sleep(160);
+            }
+            let allOk = true;
+            for (const lang of expectedLangs) {
+              checkAutofillAbort(shouldAbort);
+              const ok = await selectNcmDropdown("语种", lang, ["language"], logFn, modal);
+              if (!ok) allOk = false;
             }
             safeDismissDropdown(modal);
-            await sleep(150);
-          }
+            await sleep(160);
+            return allOk;
+          };
+          await fillModalLanguages(false);
 
-          // Optional per-track custom genres
-          if (t._custom_genres && t.genres && t.genres.length) {
+          // Genres: ALWAYS verify modal's actual tags against expected track genres (custom OR inherited!)
+          const expectedGenres = Array.isArray(t.genres) ? t.genres.filter(Boolean).slice(0, MAX_NCM_GENRES) : [];
+          if (expectedGenres.length) {
             const gField = findFormFieldByLabel("曲风", ["songTags"], modal);
             if (gField) {
               const gBox = gField.closest(".ant-select") || gField;
-              await clearAntSelectTagsAsync(gBox);
-              await sleep(150);
-              for (const g of t.genres) {
-                await selectNcmDropdown("曲风", g, ["songTags"], logFn, modal);
+              const curGenres = getAntSelectDisplayTexts(gBox);
+              if (!stringListsEqual(curGenres, expectedGenres)) {
+                if (!t._custom_genres && curGenres.length === 0) {
+                  logFn(`  [补填] ${trackScopeLabel} 未自动继承曲风，正在补填：${expectedGenres.join(" / ")}`);
+                }
+                if (curGenres.length > 0) {
+                  await clearAntSelectTagsAsync(gBox);
+                  await sleep(160);
+                }
+                for (const g of expectedGenres) {
+                  checkAutofillAbort(shouldAbort);
+                  await selectNcmDropdown("曲风", g, ["songTags"], logFn, modal);
+                }
+                safeDismissDropdown(modal);
+                await sleep(160);
               }
-              safeDismissDropdown(modal);
-              await sleep(150);
             }
           }
 
-          let saveBtn = modal.querySelector(".ant-modal-footer .ant-btn-primary, .ant-btn-primary");
-          if (!saveBtn) {
-            saveBtn = Array.from(modal.querySelectorAll("button")).find(
-              (b) => isElVisible(b) && /^\s*(确\s*定|保\s*存)\s*$/.test((b.innerText || "").trim())
-            );
-          }
+          const findSaveBtn = () => {
+            let btn = modal.querySelector(".ant-modal-footer .ant-btn-primary, .ant-btn-primary");
+            if (!btn) {
+              btn = Array.from(modal.querySelectorAll("button")).find(
+                (b) => isElVisible(b) && /^\s*(确\s*定|保\s*存)\s*$/.test((b.innerText || "").trim())
+              );
+            }
+            return btn;
+          };
+          const saveBtn = findSaveBtn();
           if (saveBtn) {
             saveBtn.click();
-            await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 4000, 150);
-            renamed++;
+            let closed = await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 4000, 150);
+            if (!closed) {
+              // Auto-recover if validation complained about missing language
+              const errs = collectModalValidationErrors(modal);
+              if (expectedLangs.length && errs.some((e) => /语种/.test(e))) {
+                logFn(`  [重试] ${trackScopeLabel} 触发「${errs.join("；")}」，正在强制重新选择语种...`);
+                await fillModalLanguages(true);
+                const retrySaveBtn = findSaveBtn();
+                if (retrySaveBtn) retrySaveBtn.click();
+                closed = await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 3500, 150);
+              }
+            }
+            if (closed) {
+              renamed++;
+            } else {
+              const finalErrs = collectModalValidationErrors(modal);
+              logFn(
+                `  [警告] ${trackScopeLabel} 弹窗未能保存（${finalErrs.join("；") || "保存超时"}），已自动关闭弹窗以继续后续曲目，请提交前手动核对`
+              );
+              await closeModalSafely(modal);
+            }
             continue;
           }
         }
@@ -12812,122 +13359,207 @@
   }
 
   async function clearAntSelectTagsAsync(selBox) {
-    if (!selBox) return;
-    for (let round = 0; round < 3; round++) {
-      const rmBtns = Array.from(
-        selBox.querySelectorAll(".ant-select-selection-item-remove, .ant-select-selection__choice__remove")
-      );
-      if (!rmBtns.length) break;
-      rmBtns.forEach((b) => b.click());
+    if (!selBox) return true;
+    const getCount = () => getAntSelectTagItems(selBox).length;
+    if (getCount() === 0) return true;
+
+    // 1. Try Ant Design's built-in clear-all icon if present
+    const clearIcon = selBox.querySelector(".ant-select-clear, .ant-select-selection__clear");
+    if (clearIcon) {
+      clickRemoveIconReliably(clearIcon);
       await sleep(180);
+      if (getCount() === 0) return true;
     }
+
+    // 2. Remove tags one by one from the end (avoids React batched stale-state drops when clicking all at once)
+    let stuckRounds = 0;
+    for (let step = 0; step < 16; step++) {
+      const tags = getAntSelectTagItems(selBox);
+      if (!tags.length) return true;
+      const before = tags.length;
+      const last = tags[tags.length - 1];
+      if (last && last.rmBtn) {
+        clickRemoveIconReliably(last.rmBtn);
+        await sleep(130);
+        if (getCount() < before) {
+          stuckRounds = 0;
+          continue;
+        }
+        const innerIcon = last.rmBtn.querySelector('[role="img"], svg, span');
+        if (innerIcon) {
+          clickRemoveIconReliably(innerIcon);
+          await sleep(130);
+          if (getCount() < before) {
+            stuckRounds = 0;
+            continue;
+          }
+        }
+      }
+      // 3. Backspace fallback on empty input (Ant Design multi-select native tag removal)
+      const inp = selBox.querySelector("input");
+      if (inp) {
+        try {
+          inp.focus();
+          if (inp.value) {
+            setReactInputValue(inp, "");
+            await sleep(80);
+          }
+          inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", code: "Backspace", keyCode: 8, which: 8, bubbles: true, cancelable: true }));
+          inp.dispatchEvent(new KeyboardEvent("keyup", { key: "Backspace", code: "Backspace", keyCode: 8, which: 8, bubbles: true }));
+        } catch (_) {}
+        await sleep(140);
+        if (getCount() < before) {
+          stuckRounds = 0;
+          continue;
+        }
+      }
+      stuckRounds += 1;
+      if (stuckRounds >= 2) break;
+    }
+    return getCount() === 0;
   }
 
-  async function runNativeAutofill(payload, onLog) {
+  async function runNativeAutofill(payload, onLog, opts = {}) {
     const log = (msg, pct) => onLog(msg, pct);
+    const shouldAbort = opts && opts.shouldAbort;
     ensureNcmAntiStallHooks();
     ncmUploadRetryCount = 0;
     activeAutofillLogFn = log;
     try {
+      checkAutofillAbort(shouldAbort);
       log("开始自动填表，按顺序填写基础信息并上传封面与歌曲...", 5);
 
-    // 1. Basic metadata BEFORE audio upload so tracks inherit Artist / Language / Genre automatically
-    const okTitle = await fillNcmTextField("专辑名", payload.title, ["albumName"]);
-    log(`专辑名: ${payload.title} (${okTitle ? "OK" : "需人工核对"})`, 12);
+      // 1. Basic metadata BEFORE audio upload so tracks inherit Artist / Language / Genre automatically
+      const okTitle = await fillNcmTextField("专辑名", payload.title, ["albumName"]);
+      log(`专辑名: ${payload.title} (${okTitle ? "OK" : "需人工核对"})`, 12);
+      checkAutofillAbort(shouldAbort);
 
-    if (payload.subtitle) await fillNcmTextField("副标题", payload.subtitle, ["subTitle", "subtitle"]);
-    if (payload.translated_title) await fillNcmTextField("翻译名", payload.translated_title, ["transName", "translatedName"]);
+      if (payload.subtitle) await fillNcmTextField("副标题", payload.subtitle, ["subTitle", "subtitle"]);
+      if (payload.translated_title) await fillNcmTextField("翻译名", payload.translated_title, ["transName", "translatedName"]);
+      checkAutofillAbort(shouldAbort);
 
-    const okType = await selectNcmDropdown("类型", normalizeNcmAlbumType(payload.album_type), ["type", "albumType", "subType"], log);
-    log(`专辑类型: ${payload.album_type} (${okType ? "OK" : "需人工核对"})`, 20);
-
-    const failedArtists = [];
-    const artTarget = findFormFieldByLabel("专辑艺人", ["artistIds", "artistRepVos"]);
-    if (artTarget && payload.artists && payload.artists.length) {
-      await clearAntSelectTagsAsync(artTarget.closest(".ant-select") || artTarget);
-    }
-    const okArt = await fillNcmArtistSelect(artTarget, payload.artists, log, document, {
-      scopeLabel: "专辑艺人",
-      failedCollector: failedArtists,
-    });
-    log(
-      `专辑艺人: ${payload.artists.map((a) => `${a.name}(${a.ncm_id || "未关联"})`).join(", ")} (${okArt ? "OK" : "需人工核对"})`,
-      30
-    );
-
-    if (payload.company) {
-      const okCo = await fillNcmTextField("发行公司", payload.company, ["company", "publishCompany", "recordCompany"]);
-      log(`发行公司: ${payload.company} (${okCo ? "OK" : "需人工核对"})`, 36);
-    }
-
-    if (payload.release_date) {
-      const normalizedDate = normalizeCompleteDateStr(payload.release_date);
-      const okDt = await fillNcmDateField(normalizedDate);
-      log(`发行时间: ${normalizedDate} (${okDt ? "OK" : "需人工核对"})`, 44);
-    }
-
-    const albumLangs = normalizeLanguageList(payload.languages || payload.language, ["纯音乐"]);
-    if (albumLangs.length) {
-      const langTarget = findFormFieldByLabel("语种", ["language"]);
-      if (langTarget) {
-        await clearAntSelectTagsAsync(langTarget.closest(".ant-select") || langTarget);
-      }
-      let okLangAll = true;
-      for (const lang of albumLangs) {
-        const ok = await selectNcmDropdown("语种", lang, ["language"], log);
-        if (!ok) okLangAll = false;
-      }
+      const okType = await selectNcmDropdown("类型", normalizeNcmAlbumType(payload.album_type), ["type", "albumType", "subType"], log);
       safeDismissDropdown();
-      await sleep(150);
-      log(`语种: ${albumLangs.join(", ")} (${okLangAll ? "OK" : "需人工核对"})`, 52);
-    }
+      await sleep(180);
+      log(`专辑类型: ${payload.album_type} (${okType ? "OK" : "需人工核对"})`, 20);
+      checkAutofillAbort(shouldAbort);
 
-    for (const g of payload.genres || []) {
-      await selectNcmDropdown("曲风", g, ["songTags"], log);
-    }
-    document.body.click();
-    log(`曲风: ${(payload.genres || []).join(", ")}`, 58);
-
-    if (payload.description) {
-      await fillNcmTextField("专辑介绍", payload.description, ["description", "albumDesc", "briefDesc"]);
-    }
-
-    // 2. Cover upload + auto-confirm crop modal
-    if (payload.coverFile) {
-      const okCov = await uploadNcmCoverFile(payload.coverFile, log);
-      log(`封面上传: ${okCov ? "OK" : "请手动核对"}`, 68);
-    }
-
-    // 3. Tracks by disc
-    if (payload.tracks && payload.tracks.length) {
-      try {
-        const discMap = new Map();
-        const sorted = payload.tracks.slice().sort((a, b) => (a.disc - b.disc) || (a.track_number - b.track_number));
-        for (const t of sorted) {
-          const d = t.disc || 1;
-          if (!discMap.has(d)) discMap.set(d, []);
-          discMap.get(d).push(t);
+      const failedArtists = [];
+      const artTarget = findFormFieldByLabel("专辑艺人", ["artistIds", "artistRepVos"]);
+      if (artTarget && payload.artists && payload.artists.length) {
+        const artBox = artTarget.closest(".ant-select") || artTarget;
+        const clearedArt = await clearAntSelectTagsAsync(artBox);
+        if (!clearedArt) {
+          log("  [提示] 专辑艺人原有标签未能完全清空，请提交前人工核对");
         }
-        const discNums = Array.from(discMap.keys()).sort((a, b) => a - b);
-        for (let i = 0; i < discNums.length; i++) {
-          const dNum = discNums[i];
-          const list = discMap.get(dNum);
-          log(`正在处理 Disc ${String(dNum).padStart(2, "0")}（共 ${list.length} 首）...`, 70 + Math.round((20 * (i + 1)) / discNums.length));
-          await uploadDiscTracksNative(dNum, list, log, failedArtists);
-        }
-      } catch (e) {
-        log(`歌曲上传环节遇到提示（将继续填资料来源）: ${e.message}`);
+        await sleep(180);
       }
-    }
+      const okArt = await fillNcmArtistSelect(artTarget, payload.artists, log, document, {
+        scopeLabel: "专辑艺人",
+        failedCollector: failedArtists,
+        shouldAbort,
+      });
+      log(
+        `专辑艺人: ${payload.artists.map((a) => `${a.name}(${a.ncm_id || "未关联"})`).join(", ")} (${okArt ? "OK" : "需人工核对"})`,
+        30
+      );
+      checkAutofillAbort(shouldAbort);
 
-    // 4. Sources, remark & agreement checkbox (NEVER click 提交审核!)
-    if (payload.sources && payload.sources.length) {
-      const okSrc = await fillNcmTextField("资料来源", payload.sources.join("\n"), ["source"]);
-      log(`资料来源已填入 (${okSrc ? "OK" : "需人工核对"})`, 95);
-    }
-    if (payload.remark) {
-      await fillNcmTextField("补充备注", payload.remark, ["remark", "comment", "note"]);
-    }
+      if (payload.company) {
+        const okCo = await fillNcmTextField("发行公司", payload.company, ["company", "publishCompany", "recordCompany"]);
+        log(`发行公司: ${payload.company} (${okCo ? "OK" : "需人工核对"})`, 36);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      if (payload.release_date) {
+        const normalizedDate = normalizeCompleteDateStr(payload.release_date);
+        const okDt = await fillNcmDateField(normalizedDate);
+        log(`发行时间: ${normalizedDate} (${okDt ? "OK" : "需人工核对"})`, 44);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      const albumLangs = normalizeLanguageList(payload.languages || payload.language, ["纯音乐"]);
+      if (albumLangs.length) {
+        const langTarget = findFormFieldByLabel("语种", ["language"]);
+        if (langTarget) {
+          await clearAntSelectTagsAsync(langTarget.closest(".ant-select") || langTarget);
+          await sleep(160);
+        }
+        let okLangAll = true;
+        for (const lang of albumLangs) {
+          checkAutofillAbort(shouldAbort);
+          const ok = await selectNcmDropdown("语种", lang, ["language"], log);
+          if (!ok) okLangAll = false;
+        }
+        safeDismissDropdown();
+        await sleep(200);
+        log(`语种: ${albumLangs.join(", ")} (${okLangAll ? "OK" : "需人工核对"})`, 52);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      if ((payload.genres || []).length) {
+        const genreTarget = findFormFieldByLabel("曲风", ["songTags"]);
+        if (genreTarget) {
+          await clearAntSelectTagsAsync(genreTarget.closest(".ant-select") || genreTarget);
+          await sleep(160);
+        }
+        let okGenreAll = true;
+        for (const g of payload.genres || []) {
+          checkAutofillAbort(shouldAbort);
+          const ok = await selectNcmDropdown("曲风", g, ["songTags"], log);
+          if (!ok) okGenreAll = false;
+        }
+        safeDismissDropdown();
+        await sleep(180);
+        log(`曲风: ${(payload.genres || []).join(", ")} (${okGenreAll ? "OK" : "需人工核对"})`, 58);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      if (payload.description) {
+        await fillNcmTextField("专辑介绍", payload.description, ["description", "albumDesc", "briefDesc"]);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      // 2. Cover upload + auto-confirm crop modal
+      if (payload.coverFile) {
+        const okCov = await uploadNcmCoverFile(payload.coverFile, log, shouldAbort);
+        log(`封面上传: ${okCov ? "OK" : "请手动核对"}`, 68);
+      }
+      checkAutofillAbort(shouldAbort);
+
+      // 3. Tracks by disc
+      if (payload.tracks && payload.tracks.length) {
+        try {
+          const discMap = new Map();
+          const sorted = payload.tracks.slice().sort((a, b) => (a.disc - b.disc) || (a.track_number - b.track_number));
+          for (const t of sorted) {
+            const d = t.disc || 1;
+            if (!discMap.has(d)) discMap.set(d, []);
+            discMap.get(d).push(t);
+          }
+          const discNums = Array.from(discMap.keys()).sort((a, b) => a - b);
+          for (let i = 0; i < discNums.length; i++) {
+            checkAutofillAbort(shouldAbort);
+            const dNum = discNums[i];
+            const list = discMap.get(dNum);
+            log(`正在处理 Disc ${String(dNum).padStart(2, "0")}（共 ${list.length} 首）...`, 70 + Math.round((20 * (i + 1)) / discNums.length));
+            await uploadDiscTracksNative(dNum, list, log, failedArtists, shouldAbort);
+          }
+        } catch (e) {
+          if (e && e.name === "AutofillAbortedError") throw e;
+          log(`歌曲上传环节遇到提示（将继续填资料来源）: ${e.message}`);
+        }
+      }
+      checkAutofillAbort(shouldAbort);
+
+      // 4. Sources, remark & agreement checkbox (NEVER click 提交审核!)
+      if (payload.sources && payload.sources.length) {
+        const okSrc = await fillNcmTextField("资料来源", payload.sources.join("\n"), ["source"]);
+        log(`资料来源已填入 (${okSrc ? "OK" : "需人工核对"})`, 95);
+      }
+      if (payload.remark) {
+        await fillNcmTextField("补充备注", payload.remark, ["remark", "comment", "note"]);
+      }
 
       const okAgree = await checkAgreementCheckboxNative();
       log(`自动勾选《网易云音乐内容发布需知》(${okAgree ? "OK" : "请手动勾选"})`, 98);
@@ -12961,19 +13593,42 @@
     }
     .fab-btn:hover { transform: translateY(-2px); box-shadow: 0 12px 28px rgba(230, 0, 38, 0.45); }
 
+    .autofill-shield {
+      position: fixed; inset: 0; z-index: 2147482990;
+      background: rgba(15, 23, 42, 0.08);
+      box-shadow: inset 0 0 0 3px rgba(230, 0, 38, 0.45);
+      cursor: not-allowed;
+      pointer-events: auto;
+      user-select: none;
+    }
+    .autofill-shield-pill {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+      display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+      max-width: min(92vw, 760px);
+      padding: 7px 16px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.92); color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.32);
+      font-size: 12.5px; font-weight: 600; line-height: 1.4;
+      pointer-events: none;
+    }
+    .autofill-shield-sub { color: #cbd5e1; font-weight: 400; font-size: 12px; }
+
     .mini-progress-bar {
-      position: fixed; right: 24px; bottom: 126px; z-index: 2147483000;
-      width: 340px; background: #0f172a; color: #f8fafc; border-radius: 10px;
+      position: fixed; right: 24px; bottom: 126px; z-index: 2147483050;
+      width: 360px; background: #0f172a; color: #f8fafc; border-radius: 10px;
       padding: 10px 14px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.35);
       font-size: 12px; border: 1px solid #334155;
     }
-    .mini-progress-bar .mp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 700; }
+    .mini-progress-bar .mp-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 700; gap: 6px; }
     .mini-progress-bar .mp-track { height: 6px; background: #334155; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
     .mini-progress-bar .mp-fill { height: 100%; background: #22c55e; transition: width 0.25s; }
     .mini-progress-bar .mp-msg { color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .btn-danger-xs { background: #dc2626; color: #fff; border-color: #dc2626; }
+    .btn-danger-xs:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
 
     .wb-overlay {
-      position: fixed; inset: 0; z-index: 2147483001;
+      position: fixed; inset: 0; z-index: 2147483060;
       background: rgba(15, 23, 42, 0.58);
       display: flex; align-items: center; justify-content: center;
       padding: 18px 68px;
@@ -13792,12 +14447,26 @@
     .cover-grid.is-empty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 300px; }
     .cover-grid > .empty-cell { grid-column: 1 / -1; width: 100%; text-align: center; }
     @media (max-width: 900px) { .cover-grid.is-empty { min-height: 140px; } }
-    .cover-item { border: 2px solid #c7d2fe; border-radius: 8px; overflow: hidden; background: #fff; cursor: pointer; }
+    .cover-item { border: 2px solid #c7d2fe; border-radius: 8px; overflow: hidden; background: #fff; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s; }
+    .cover-item.is-highest-res { border-color: #f59e0b; background: #fffbeb; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24); }
     .cover-item.active { border-color: #e60026; box-shadow: 0 0 0 3px rgba(230, 0, 38, 0.14); }
+    .cover-item.is-highest-res.active { border-color: #e60026; box-shadow: 0 0 0 3px rgba(230, 0, 38, 0.16); }
     .cover-item.disallowed { border-color: #fecaca; background: #fef2f2; opacity: 0.78; cursor: not-allowed; }
     .cover-item.disallowed .cover-thumb-wrap { filter: grayscale(20%); }
     .cover-thumb-wrap { position: relative; aspect-ratio: 1/1; background: #e0e7ff; border-bottom: 1px solid #c7d2fe; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+    .cover-item.is-highest-res .cover-thumb-wrap { border-bottom-color: #fde68a; }
     .cover-thumb-wrap img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .cover-best-res-badge {
+      position: absolute; top: 4px; left: 4px; z-index: 2;
+      display: inline-flex; align-items: center; gap: 2px;
+      padding: 1px 6px; border-radius: 4px;
+      background: linear-gradient(135deg, #f59e0b, #d97706); color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      font-size: 10px; font-weight: 700; line-height: 1.35; white-space: nowrap;
+      box-shadow: 0 1px 4px rgba(180, 83, 9, 0.35);
+      pointer-events: none; user-select: none;
+    }
+    .cover-item.is-highest-res .cover-dims { color: #b45309; font-weight: 700; }
     .cover-hover-pill {
       position: absolute; top: 4px; right: 4px; z-index: 2;
       display: inline-flex; align-items: center; justify-content: center;
@@ -14010,10 +14679,18 @@
     <div id="wbTrackTitleMenu" class="track-title-popover hidden"></div>
     <button id="fabOpenWorkbench" class="fab-btn" type="button">🎵 专辑上传助手</button>
 
+    <div id="autofillShield" class="autofill-shield hidden" aria-live="polite">
+      <div class="autofill-shield-pill">
+        <span>🔒 正在自动填表，页面已锁定防误触</span>
+        <span class="autofill-shield-sub">请勿切走页面；如需中断请点右下角「停止」</span>
+      </div>
+    </div>
+
     <div id="miniProgress" class="mini-progress-bar hidden">
       <div class="mp-head">
         <span id="mpTitle">🚀 正在自动填表...</span>
-        <div style="display:flex;gap:6px;align-items:center;">
+        <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+          <button id="btnAbortAutofill" type="button" class="btn btn-danger-xs btn-xs hidden" title="立即停止自动填表并解锁页面">⏹ 停止</button>
           <button id="btnExpandFromMini" type="button" class="btn btn-secondary btn-xs">展开日志</button>
           <button id="btnCloseMini" type="button" class="btn btn-secondary btn-xs" title="关闭进度条">✕</button>
         </div>
@@ -14033,7 +14710,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.75</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.76</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -14570,6 +15247,21 @@
                 <option value="100">非 100% 即警告</option>
               </select>
             </div>
+            <div class="field field-span-all">
+              <label>默认音频导入文件夹（每次点击「导入本地音频文件夹」时自动定位的起始目录）</label>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                <select id="sDefaultAudioStartIn" style="flex:1;min-width:190px;">
+                  <option value="">不指定（使用浏览器默认位置）</option>
+                  <option value="music">系统「音乐」文件夹</option>
+                  <option value="downloads">系统「下载」文件夹</option>
+                  <option value="desktop">系统「桌面」</option>
+                  <option value="documents">系统「文档」文件夹</option>
+                </select>
+                <button id="btnPickDefaultAudioDir" type="button" class="btn btn-secondary btn-sm">📂 绑定自定义文件夹</button>
+                <button id="btnClearDefaultAudioDir" type="button" class="btn btn-ghost btn-sm hidden">清除绑定</button>
+              </div>
+              <div id="defaultAudioDirStatus" class="sub-hint" style="margin:5px 0 0;"></div>
+            </div>
           </div>
           <div class="divider"></div>
           <div class="priority-head-row">
@@ -14677,6 +15369,7 @@
       localFolderName: "",
       localFolderWarnings: [],
       localProfile: null,
+      defaultAudioDirHandle: null,
       lastAutoFilledSearch: { album: "", artist: "" },
       discogsProbeStats: null,
       pendingFolderPickOrigin: "step2",
@@ -14706,6 +15399,8 @@
       artistPrefetchRunning: false,
       artistPrefetchPaused: false,
       pendingAutofillPayload: null,
+      autofillRunning: false,
+      autofillAborted: false,
       hardBlockScrollTarget: "audio",
       warnScrollTarget: "artists",
       albumLangChineseOpen: false,
@@ -15887,6 +16582,18 @@
         hint.textContent = "导入本地音频后，检索将自动比对全平台与 Discogs 多版本并推荐最佳匹配，步骤 ② 自动同步曲目匹配";
         if (clearBtn) clearBtn.classList.add("hidden");
       }
+      const boundName =
+        (state.defaultAudioDirHandle && state.defaultAudioDirHandle.name) ||
+        state.settings.default_audio_dir_name ||
+        "";
+      const presetLabel = WELL_KNOWN_AUDIO_DIR_LABELS[state.settings.default_audio_start_in] || "";
+      if (boundName) {
+        btn.title = `默认起始目录：「${boundName}」（可在⚙️设置修改）`;
+      } else if (presetLabel) {
+        btn.title = `默认起始目录：${presetLabel}（可在⚙️设置修改）`;
+      } else {
+        btn.title = "选择或将本地专辑文件夹拖拽至工作台导入";
+      }
     }
 
     function doesCurrentFormMatchCandidate(candidate) {
@@ -16512,7 +17219,7 @@
         language: null,
         genres: null,
         inherit_album_artists: !($("fIsVA").checked || c.is_various_artists),
-        artists: (t.artists || []).map((a) => bindArtistFromCache(a.name)),
+        artists: dedupeArtistBindings((t.artists || []).map((a) => bindArtistFromCache(a.name))),
       }));
       const localDiscs = state.localProfile ? state.localProfile.discCount : 0;
       const smartEval = evaluateSmartDiscSplit(rawTracks, {
@@ -16608,7 +17315,7 @@
         if (c.is_various_artists) {
           applyVariousArtistsState(true);
         } else {
-          state.albumArtists = (c.artists || []).map((n) => bindArtistFromCache(n));
+          state.albumArtists = dedupeArtistBindings((c.artists || []).map((n) => bindArtistFromCache(n)));
           applyVariousArtistsState(false);
         }
         scheduleUnlinkedArtistsPrefetch();
@@ -16916,7 +17623,7 @@
       if (c.is_various_artists) {
         applyVariousArtistsState(true);
       } else {
-        state.albumArtists = (c.artists || []).map((n) => bindArtistFromCache(n));
+        state.albumArtists = dedupeArtistBindings((c.artists || []).map((n) => bindArtistFromCache(n)));
         applyVariousArtistsState(false);
       }
       applyTracksFromCandidate(c);
@@ -17382,7 +18089,7 @@
           for (let i = startIdx; i < res.tracks.length; i++) {
             const trk = res.tracks[i];
             if (trk && Array.isArray(trk.artists) && trk.artists.length) {
-              trk.artists = trk.artists.map((a) => bindArtistFromCache(a.name));
+              trk.artists = dedupeArtistBindings(trk.artists.map((a) => bindArtistFromCache(a.name)));
             }
           }
           state.tracks = res.tracks;
@@ -17900,12 +18607,23 @@
       }
       grid.classList.remove("is-empty");
       grid.innerHTML = "";
+      let maxAllowedPixels = 0;
+      all.forEach((c) => {
+        if (!c || !(c.width > 0 && c.height > 0)) return;
+        if (!evaluateCoverResolution(c.width, c.height).allowed) return;
+        const px = c.width * c.height;
+        if (px > maxAllowedPixels) maxAllowedPixels = px;
+      });
+      const canHighlightBestRes = all.length >= 2 && maxAllowedPixels > 0;
       all.forEach((c) => {
         const resEval = evaluateCoverResolution(c.width, c.height);
         const disallowed = !resEval.allowed;
+        const isHighestRes =
+          canHighlightBestRes && !disallowed && c.width > 0 && c.height > 0 && c.width * c.height === maxAllowedPixels;
         const item = document.createElement("div");
-        item.className = `cover-item ${!disallowed && state.selectedCover && state.selectedCover.id === c.id ? "active" : ""}${disallowed ? " disallowed" : ""}`;
+        item.className = `cover-item ${!disallowed && state.selectedCover && state.selectedCover.id === c.id ? "active" : ""}${disallowed ? " disallowed" : ""}${isHighestRes ? " is-highest-res" : ""}`;
         if (disallowed && resEval.message) item.title = resEval.message;
+        else if (isHighestRes) item.title = "当前候选池中分辨率最高";
         const dims = c.width && c.height ? `${c.width}×${c.height} (${c.ratio}:1)` : "加载尺寸中...";
         const thumbSrc = c.preview_url || c.url || "";
         const warnCls = resEval.level === "blocked" ? "cover-warn-red" : "cover-warn-amber";
@@ -17916,6 +18634,7 @@
         const hoverLabel = [c.source, editionText].filter(Boolean).join(" · ") || "专辑封面";
         item.innerHTML = `
           <div class="cover-thumb-wrap">
+            ${isHighestRes ? `<span class="cover-best-res-badge">★ 最高分辨率</span>` : ""}
             ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-pill" tabindex="0" aria-label="悬浮查看大图">查看大图</span>` : `<span class="sub-hint">加载中</span>`}
           </div>
           <div class="cover-info">
@@ -18111,6 +18830,42 @@
       }
     }
 
+    function getArtistPickerContextState() {
+      const tgt = state.artistPickerTarget;
+      const isVA = $("fIsVA") && $("fIsVA").checked;
+      if (!tgt) return { list: [], excludeIdx: -1, inheritedList: [] };
+      if (tgt.type === "add-album") {
+        return { list: state.albumArtists || [], excludeIdx: -1, inheritedList: [] };
+      }
+      if (tgt.type === "edit-album") {
+        return { list: state.albumArtists || [], excludeIdx: tgt.index, inheritedList: [] };
+      }
+      const trk = state.tracks[tgt.trackIndex];
+      const inheritedList = !isVA && trk && trk.inherit_album_artists !== false ? state.albumArtists || [] : [];
+      if (tgt.type === "add-track") {
+        return { list: (trk && trk.artists) || [], excludeIdx: -1, inheritedList };
+      }
+      if (tgt.type === "edit-track") {
+        return { list: (trk && trk.artists) || [], excludeIdx: tgt.artistIndex, inheritedList };
+      }
+      return { list: [], excludeIdx: -1, inheritedList: [] };
+    }
+
+    function checkArtistCandidateDuplicateState(binding) {
+      const ctx = getArtistPickerContextState();
+      const inOwn = findMatchingArtistIndex(ctx.list, binding, ctx.excludeIdx);
+      if (inOwn.kind === "exact" || inOwn.kind === "covered-by-linked") {
+        return { blocked: true, reason: "already" };
+      }
+      if (ctx.inheritedList.length) {
+        const inAlb = findMatchingArtistIndex(ctx.inheritedList, binding, -1);
+        if (inAlb.kind === "exact" || inAlb.kind === "covered-by-linked") {
+          return { blocked: true, reason: "inherited" };
+        }
+      }
+      return { blocked: false, reason: "" };
+    }
+
     function renderArtistResultList(items, q) {
       const container = $("ncmArtistResults");
       container.innerHTML = "";
@@ -18118,12 +18873,19 @@
         const row = document.createElement("div");
         row.className = `artist-result-row${c.is_id_exact ? " is-id-exact" : ""}`;
         row.dataset.artistId = String(c.id || "");
+        const candidateBinding = { name: c.name, ncm_id: c.id, ncm_name: c.name, unlinked: false };
+        const dupState = checkArtistCandidateDuplicateState(candidateBinding);
         const idExactBadge = c.is_id_exact ? `<span class="artist-id-exact-badge">ID 精准匹配</span>` : "";
         const fuzzyBadge =
           !c.is_id_exact && c.is_fuzzy_match
             ? `<span class="artist-fuzzy-badge" title="按名称相似度自动匹配">近似匹配</span>`
             : "";
         const countTitleAttr = c.album_ep_ok && c.album_ep_more ? ` title="${escapeHtml(ARTIST_COUNT_MORE_TIP)}"` : "";
+        const btnHtml = dupState.blocked
+          ? dupState.reason === "inherited"
+            ? `<button type="button" class="btn btn-secondary btn-sm" disabled title="当前单曲已勾选「继承专辑艺人」，该艺人会自动包含，无需重复添加">专辑已继承</button>`
+            : `<button type="button" class="btn btn-secondary btn-sm" disabled title="该艺人已关联，无需重复添加">已关联</button>`
+          : `<button type="button" class="btn btn-primary btn-sm">选择并关联</button>`;
         row.innerHTML = `
           <img src="${escapeHtml(c.avatar)}" alt="" />
           <div class="artist-result-info">
@@ -18131,14 +18893,15 @@
             <div class="artist-result-sub" data-role="works">${escapeHtml(formatArtistWorksTag(c))}</div>
             <div class="artist-result-sub"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">打开网易云艺人主页核实 ↗</a></div>
           </div>
-          <button type="button" class="btn btn-primary btn-sm">选择并关联</button>`;
-        row.querySelector("button").addEventListener("click", () => {
-          const binding = { name: c.name, ncm_id: c.id, ncm_name: c.name, unlinked: false };
-          commitArtistToTarget(binding);
-          const upperWords = buildUpperWordOpts(state.settings);
-          const aliasToRemember = q && !/^\d+$/.test(q) ? q : c.name;
-          state.artistCache = rememberArtistStore(aliasToRemember, c.id, c.name, upperWords);
-        });
+          ${btnHtml}`;
+        if (!dupState.blocked) {
+          row.querySelector("button").addEventListener("click", () => {
+            commitArtistToTarget(candidateBinding);
+            const upperWords = buildUpperWordOpts(state.settings);
+            const aliasToRemember = q && !/^\d+$/.test(q) ? q : c.name;
+            state.artistCache = rememberArtistStore(aliasToRemember, c.id, c.name, upperWords);
+          });
+        }
         container.appendChild(row);
       });
     }
@@ -18165,14 +18928,23 @@
       const footer = $("ncmUnlinkedFooter");
       const clean = String(q || "").trim();
       if (!clean) { footer.classList.add("hidden"); return; }
+      const unlinkedBinding = { name: clean, ncm_id: null, ncm_name: null, unlinked: true };
+      const dupState = checkArtistCandidateDuplicateState(unlinkedBinding);
       footer.classList.remove("hidden");
+      if (dupState.blocked) {
+        footer.innerHTML = `
+          <span style="color:#64748b;">「${escapeHtml(clean)}」${
+            dupState.reason === "inherited" ? "已通过「继承专辑艺人」包含，无需重复添加。" : "已在当前艺人列表中，无需重复添加。"
+          }</span>`;
+        return;
+      }
       footer.innerHTML = `
         <span>${hasResults ? "以上都不是目标艺人？" : "无匹配结果，"}</span>
         <button type="button" class="unlinked-link-btn" id="btnAddUnlinkedDirect">
           点击以「未关联艺人链接」直接添加「${escapeHtml(clean)}」
         </button>`;
       $("btnAddUnlinkedDirect").addEventListener("click", () => {
-        commitArtistToTarget({ name: clean, ncm_id: null, ncm_name: null, unlinked: true });
+        commitArtistToTarget(unlinkedBinding);
       });
     }
 
@@ -18295,6 +19067,7 @@
       const tgt = state.artistPickerTarget;
       if (!tgt) return;
       const isAlbum = tgt.type === "add-album" || tgt.type === "edit-album";
+      const isVA = $("fIsVA") && $("fIsVA").checked;
       if (isAlbum && String(binding.ncm_id || "") === VA_NCM_ID) {
         $("newArtistInput").value = "";
         closeArtistModal();
@@ -18302,24 +19075,38 @@
         return;
       }
       if (tgt.type === "add-album") {
-        if (!state.albumArtists.some((a) => (binding.ncm_id && a.ncm_id === binding.ncm_id) || a.name.toLowerCase() === binding.name.toLowerCase())) {
-          state.albumArtists.push(binding);
-        }
+        state.albumArtists = upsertArtistBinding(state.albumArtists, binding, -1).list;
         $("newArtistInput").value = "";
         renderAlbumArtists();
       } else if (tgt.type === "edit-album") {
-        state.albumArtists[tgt.index] = binding;
+        state.albumArtists = upsertArtistBinding(state.albumArtists, binding, tgt.index).list;
         renderAlbumArtists();
       } else if (tgt.type === "add-track") {
         const trk = state.tracks[tgt.trackIndex];
         if (trk) {
-          trk.artists = trk.artists || [];
-          trk.artists.push(binding);
+          const inheritedDup =
+            !isVA &&
+            trk.inherit_album_artists !== false &&
+            ["exact", "covered-by-linked"].includes(findMatchingArtistIndex(state.albumArtists, binding, -1).kind);
+          if (!inheritedDup) {
+            trk.artists = upsertArtistBinding(trk.artists || [], binding, -1).list;
+          }
         }
         renderTracks();
       } else if (tgt.type === "edit-track") {
         const trk = state.tracks[tgt.trackIndex];
-        if (trk && trk.artists) trk.artists[tgt.artistIndex] = binding;
+        if (trk && Array.isArray(trk.artists)) {
+          const inheritedDup =
+            !isVA &&
+            trk.inherit_album_artists !== false &&
+            ["exact", "covered-by-linked"].includes(findMatchingArtistIndex(state.albumArtists, binding, -1).kind);
+          if (inheritedDup) {
+            trk.artists.splice(tgt.artistIndex, 1);
+            trk.artists = dedupeArtistBindings(trk.artists);
+          } else {
+            trk.artists = upsertArtistBinding(trk.artists, binding, tgt.artistIndex).list;
+          }
+        }
         renderTracks();
       }
       closeArtistModal();
@@ -18327,16 +19114,9 @@
 
     // --- Step 4: Autofill Trigger & Unlinked Warning ---
     function mergeTrackArtists(track, isVA) {
-      const extra = track.artists || [];
+      const extra = dedupeArtistBindings(track.artists || []);
       if (isVA || track.inherit_album_artists === false) return extra;
-      const merged = [...state.albumArtists];
-      for (const a of extra) {
-        const dup = merged.some(
-          (m) => (a.ncm_id && m.ncm_id && String(a.ncm_id) === String(m.ncm_id)) || m.name.toLowerCase() === a.name.toLowerCase()
-        );
-        if (!dup) merged.push(a);
-      }
-      return merged;
+      return dedupeArtistBindings([...(state.albumArtists || []), ...extra]);
     }
 
     function collectUnlinkedWarnings(payload) {
@@ -18359,14 +19139,45 @@
       return sa.every((v, i) => v === sb[i]);
     }
 
-    function stringListsEqual(aList, bList) {
-      if ((aList || []).length !== (bList || []).length) return false;
-      const sa = [...(aList || [])].sort();
-      const sb = [...(bList || [])].sort();
-      return sa.every((v, i) => v === sb[i]);
+    const blockTrustedPageInput = (e) => {
+      if (!state.autofillRunning || !e || !e.isTrusted) return;
+      try {
+        const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+        if (path.includes(host) || (e.target && host.contains && host.contains(e.target))) {
+          return;
+        }
+      } catch (_) {}
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const AUTOFILL_GUARD_EVENTS = ["keydown", "keypress", "keyup", "wheel", "mousedown", "pointerdown", "click"];
+
+    function setAutofillShieldActive(active) {
+      const shield = $("autofillShield");
+      const abortBtn = $("btnAbortAutofill");
+      const closeMiniBtn = $("btnCloseMini");
+      if (shield) shield.classList.toggle("hidden", !active);
+      if (abortBtn) {
+        abortBtn.classList.toggle("hidden", !active);
+        abortBtn.disabled = false;
+        abortBtn.textContent = "⏹ 停止";
+      }
+      if (closeMiniBtn) closeMiniBtn.classList.toggle("hidden", !!active);
+      const wins = uiWin && uiWin !== window ? [window, uiWin] : [window];
+      for (const w of wins) {
+        for (const ev of AUTOFILL_GUARD_EVENTS) {
+          try {
+            if (active) w.addEventListener(ev, blockTrustedPageInput, true);
+            else w.removeEventListener(ev, blockTrustedPageInput, true);
+          } catch (_) {}
+        }
+      }
     }
 
     async function executeAutofill(payload) {
+      if (state.autofillRunning) return;
+      state.autofillRunning = true;
+      state.autofillAborted = false;
       $("btnStartAutofill").disabled = true;
       state.autofillLogs = [];
       $("uploadLogs").textContent = "";
@@ -18375,26 +19186,38 @@
       $("progressBar").style.width = "0%";
       $("wbOverlay").classList.add("hidden");
       $("miniProgress").classList.remove("hidden");
+      setAutofillShieldActive(true);
+
+      const appendLog = (msg, pct) => {
+        state.autofillLogs.push(msg);
+        $("uploadLogs").textContent = state.autofillLogs.join("\n");
+        $("uploadLogs").scrollTop = $("uploadLogs").scrollHeight;
+        $("mpMsg").textContent = msg;
+        if (typeof pct === "number") {
+          $("progressBar").style.width = `${pct}%`;
+          $("mpFill").style.width = `${pct}%`;
+        }
+      };
 
       try {
-        await runNativeAutofill(payload, (msg, pct) => {
-          state.autofillLogs.push(msg);
-          $("uploadLogs").textContent = state.autofillLogs.join("\n");
-          $("uploadLogs").scrollTop = $("uploadLogs").scrollHeight;
-          $("mpMsg").textContent = msg;
-          if (typeof pct === "number") {
-            $("progressBar").style.width = `${pct}%`;
-            $("mpFill").style.width = `${pct}%`;
-          }
+        await runNativeAutofill(payload, appendLog, {
+          shouldAbort: () => state.autofillAborted,
         });
         $("mpTitle").textContent = "✅ 自动填表完成（请核对后提交）";
       } catch (e) {
-        const errLine = `填表异常: ${e.message}`;
-        state.autofillLogs.push(errLine);
-        $("uploadLogs").textContent = state.autofillLogs.join("\n");
-        $("mpTitle").textContent = "⚠️ 自动填表遇到异常";
-        $("mpMsg").textContent = errLine;
+        if (e && e.name === "AutofillAbortedError") {
+          appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。");
+          $("mpTitle").textContent = "⏹ 已停止自动填表";
+          $("mpMsg").textContent = "已手动停止，页面操作已恢复解锁";
+        } else {
+          const errLine = `填表异常: ${e.message}`;
+          appendLog(errLine);
+          $("mpTitle").textContent = "⚠️ 自动填表遇到异常";
+          $("mpMsg").textContent = errLine;
+        }
       } finally {
+        state.autofillRunning = false;
+        setAutofillShieldActive(false);
         $("btnStartAutofill").disabled = false;
       }
     }
@@ -18790,6 +19613,44 @@
       });
     }
 
+    function renderDefaultAudioDirStatus() {
+      const statusEl = $("defaultAudioDirStatus");
+      const pickBtn = $("btnPickDefaultAudioDir");
+      const clearBtn = $("btnClearDefaultAudioDir");
+      const selEl = $("sDefaultAudioStartIn");
+      const pickerWin = getDirectoryPickerWindow(uiWin);
+      const supported = !!pickerWin;
+      const handle = state.defaultAudioDirHandle;
+      const preset = (selEl && selEl.value) || state.settings.default_audio_start_in || "";
+
+      if (pickBtn) {
+        pickBtn.disabled = !supported;
+        pickBtn.textContent = handle ? "📂 更换绑定文件夹" : "📂 绑定自定义文件夹";
+      }
+      if (clearBtn) {
+        clearBtn.classList.toggle("hidden", !handle);
+      }
+      if (!statusEl) return;
+      if (!supported) {
+        statusEl.textContent = "当前浏览器不支持目录句柄定位（File System Access API），点击导入时将使用系统默认文件选择框。建议使用桌面版 Edge / Chrome。";
+        statusEl.style.color = "#64748b";
+        return;
+      }
+      if (handle) {
+        statusEl.textContent = `✅ 已绑定自定义默认目录：「${handle.name}」（优先于上方预设；由于浏览器安全策略不暴露完整盘符路径，但每次点「导入本地音频文件夹」都会直接定位到该目录）`;
+        statusEl.style.color = "#15803d";
+      } else if (preset && WELL_KNOWN_AUDIO_DIR_LABELS[preset]) {
+        statusEl.textContent = `当前将从 ${WELL_KNOWN_AUDIO_DIR_LABELS[preset]} 打开；也可点击右侧「绑定自定义文件夹」记住任意磁盘目录（仅需选一次）。`;
+        statusEl.style.color = "#1d4ed8";
+      } else if (state.settings.default_audio_dir_name) {
+        statusEl.textContent = `上次记忆目录「${state.settings.default_audio_dir_name}」的本地句柄未在本机找到（如跨设备导入备份），请重新点击「绑定自定义文件夹」授权一次。`;
+        statusEl.style.color = "#b45309";
+      } else {
+        statusEl.textContent = "受浏览器安全限制无法直接读取手填磁盘路径文本；点击「绑定自定义文件夹」选一次父目录后，浏览器会持久化记住它，之后每次导入音频都直接打开该目录。";
+        statusEl.style.color = "#64748b";
+      }
+    }
+
     function populateSettingsForm(s) {
       $("sDiscogsToken").type = "password";
       $("sDiscogsToken").value = s.discogs_token || "";
@@ -18804,6 +19665,10 @@
       $("sTrackNumberMode").value = s.track_number_mode === "continuous" ? "continuous" : "per_disc";
       const curThr = Number(s.match_warn_threshold);
       $("sMatchWarnThreshold").value = String([90, 95, 98, 100].includes(curThr) ? curThr : 95);
+      if ($("sDefaultAudioStartIn")) {
+        $("sDefaultAudioStartIn").value = s.default_audio_start_in || "";
+      }
+      renderDefaultAudioDirStatus();
       $("sSpotifyId").value = s.spotify_client_id || "";
       $("sSpotifySecret").value = s.spotify_client_secret || "";
       state.settingsPriorityDraft = [...normalizeSourcePriority(s.source_priority)];
@@ -18813,6 +19678,7 @@
     function collectSettingsFromModal() {
       const gVal = $("sDefaultGenre").value;
       const lVal = $("sDefaultLang").value;
+      const startInVal = $("sDefaultAudioStartIn") ? $("sDefaultAudioStartIn").value : state.settings.default_audio_start_in || "";
       return normalizeSettingsObject({
         discogs_token: $("sDiscogsToken").value.trim(),
         spotify_client_id: $("sSpotifyId").value.trim(),
@@ -18827,6 +19693,11 @@
         disabled_builtin_uppercase_words: [...state.settingsDisabledBuiltinUpperDraft],
         track_number_mode: $("sTrackNumberMode").value === "continuous" ? "continuous" : "per_disc",
         match_warn_threshold: parseInt($("sMatchWarnThreshold").value, 10) || 95,
+        default_audio_start_in: startInVal,
+        default_audio_dir_name:
+          (state.defaultAudioDirHandle && state.defaultAudioDirHandle.name) ||
+          state.settings.default_audio_dir_name ||
+          "",
       });
     }
 
@@ -18866,6 +19737,7 @@
       }
       renderExtCheckMenu();
       renderAlbumDescMenu();
+      renderPreImportBar();
       renderTracks();
     }
 
@@ -18890,6 +19762,23 @@
     renderAlbumGenrePicker();
     renderAlbumArtists();
     renderTracklistSourceBar();
+    renderPreImportBar();
+
+    // Preload saved default audio folder handle from IndexedDB asynchronously so user-gesture activation
+    // is never consumed before calling showDirectoryPicker() on button click.
+    loadSavedAudioDirHandle(uiWin || window)
+      .then((handle) => {
+        if (!handle) return;
+        state.defaultAudioDirHandle = handle;
+        if (handle.name && state.settings.default_audio_dir_name !== handle.name) {
+          state.settings = saveSettingsStore({ ...state.settings, default_audio_dir_name: handle.name });
+        }
+        renderPreImportBar();
+        if (!$("settingsModal").classList.contains("hidden")) {
+          renderDefaultAudioDirStatus();
+        }
+      })
+      .catch(() => {});
 
     const currentVer = getCurrentScriptVersion();
     let availableUpdateVersion = "";
@@ -19017,11 +19906,22 @@
         runScriptUpdateCheck(false, true);
       }
     });
+    $("btnAbortAutofill").addEventListener("click", () => {
+      if (!state.autofillRunning) return;
+      state.autofillAborted = true;
+      $("btnAbortAutofill").disabled = true;
+      $("btnAbortAutofill").textContent = "停止中...";
+      $("mpTitle").textContent = "⏹ 正在停止自动填表...";
+      $("mpMsg").textContent = "等待当前步骤结束后立即解锁页面...";
+    });
     $("btnExpandFromMini").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
+      if (!state.autofillRunning) $("miniProgress").classList.add("hidden");
+    });
+    $("btnCloseMini").addEventListener("click", () => {
+      if (state.autofillRunning) return;
       $("miniProgress").classList.add("hidden");
     });
-    $("btnCloseMini").addEventListener("click", () => $("miniProgress").classList.add("hidden"));
     $("btnCloseWorkbench").addEventListener("click", () => {
       hideCoverFloatPreview();
       $("wbOverlay").classList.add("hidden");
@@ -19496,8 +20396,38 @@
     $("btnAddArtist").addEventListener("click", triggerAddArtist);
     $("newArtistInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); triggerAddArtist(); } });
 
-    $("btnPrePickFolder").addEventListener("click", () => {
+    $("btnPrePickFolder").addEventListener("click", async () => {
       state.pendingFolderPickOrigin = "step1";
+      const pickerWin = getDirectoryPickerWindow(uiWin);
+      const startIn = state.defaultAudioDirHandle || state.settings.default_audio_start_in || null;
+      if (pickerWin && startIn) {
+        try {
+          // Do NOT pass `id` when `startIn` is set, because Chromium gives remembered `id` priority over `startIn`.
+          const dirHandle = await pickerWin.showDirectoryPicker({ mode: "read", startIn });
+          if (!dirHandle) return;
+          $("btnPrePickFolder").disabled = true;
+          $("preImportHint").textContent = `正在读取文件夹「${dirHandle.name || "已选目录"}」内的音频与封面...`;
+          try {
+            const files = await collectFilesFromDirectoryHandle(dirHandle);
+            if (!files.length) {
+              alert("未在所选文件夹中检测到音频文件（FLAC / WAV / APE / MP3 / M4A 等），请确认选择了包含音频的专辑目录。");
+              renderPreImportBar();
+              return;
+            }
+            await importLocalAudioFiles(files, "step1");
+          } finally {
+            $("btnPrePickFolder").disabled = false;
+          }
+          return;
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          // If the saved startIn directory was moved/deleted or picker failed, seamlessly fall back to classic input
+          try {
+            $("audioFolderInput").click();
+          } catch (_) {}
+          return;
+        }
+      }
       $("audioFolderInput").click();
     });
     $("btnClearPreImport").addEventListener("click", () => {
@@ -19611,7 +20541,7 @@
               res.matched_tracks.map((t) => ({
                 ...t,
                 inherit_album_artists: $("fIsVA").checked ? false : t.inherit_album_artists !== false,
-                artists: (t.artists || []).map((a) => (a.ncm_id ? a : bindArtistFromCache(a.name))),
+                artists: dedupeArtistBindings((t.artists || []).map((a) => (a.ncm_id ? a : bindArtistFromCache(a.name)))),
               })),
               state.settings.track_number_mode
             );
@@ -19911,6 +20841,61 @@
       }
     });
 
+    if ($("sDefaultAudioStartIn")) {
+      $("sDefaultAudioStartIn").addEventListener("change", () => {
+        renderDefaultAudioDirStatus();
+      });
+    }
+    if ($("btnPickDefaultAudioDir")) {
+      $("btnPickDefaultAudioDir").addEventListener("click", async () => {
+        const pickerWin = getDirectoryPickerWindow(uiWin);
+        if (!pickerWin) {
+          showSettingsFeedback("当前浏览器不支持绑定默认目录，请使用桌面版 Edge 或 Chrome。", true);
+          return;
+        }
+        const curStartIn =
+          state.defaultAudioDirHandle ||
+          ($("sDefaultAudioStartIn") && $("sDefaultAudioStartIn").value) ||
+          state.settings.default_audio_start_in ||
+          undefined;
+        try {
+          const opts = curStartIn ? { mode: "read", startIn: curStartIn } : { mode: "read" };
+          const handle = await pickerWin.showDirectoryPicker(opts);
+          if (!handle) return;
+          const ok = await saveAudioDirHandle(handle, pickerWin);
+          state.defaultAudioDirHandle = handle;
+          state.settings = saveSettingsStore({
+            ...state.settings,
+            default_audio_dir_name: handle.name || "",
+          });
+          renderDefaultAudioDirStatus();
+          renderPreImportBar();
+          showSettingsFeedback(
+            ok
+              ? `已绑定默认音频导入文件夹：「${handle.name}」，之后每次导入本地音频都将默认定位到该目录。`
+              : `已临时记住默认目录「${handle.name}」（但浏览器未能持久化到 IndexedDB，请检查站点存储权限）。`,
+            !ok
+          );
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+          showSettingsFeedback(`绑定默认文件夹失败：${(err && err.message) || String(err)}`, true);
+        }
+      });
+    }
+    if ($("btnClearDefaultAudioDir")) {
+      $("btnClearDefaultAudioDir").addEventListener("click", async () => {
+        await clearSavedAudioDirHandle(uiWin || window);
+        state.defaultAudioDirHandle = null;
+        state.settings = saveSettingsStore({
+          ...state.settings,
+          default_audio_dir_name: "",
+        });
+        renderDefaultAudioDirStatus();
+        renderPreImportBar();
+        showSettingsFeedback("已清除绑定的自定义默认音频目录。", false);
+      });
+    }
+
     $("sCustomUpperWords").addEventListener("input", () => {
       updateCustomUpperWordsCount();
       renderArtistCacheList();
@@ -20101,7 +21086,12 @@
     if (uiWin !== window) {
       uiWin.addEventListener("keydown", onKeyDown);
       window.addEventListener("pagehide", () => {
+        try { setAutofillShieldActive(false); } catch (_) {}
         try { uiWin.removeEventListener("keydown", onKeyDown); } catch (_) {}
+      });
+    } else {
+      window.addEventListener("pagehide", () => {
+        try { setAutofillShieldActive(false); } catch (_) {}
       });
     }
   }
