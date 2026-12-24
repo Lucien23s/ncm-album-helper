@@ -15,6 +15,8 @@
 
 👉 **[点击一键安装 `ncm-resource-checker.user.js`（独立版：网易云资源检测，支持 Discogs / RYM / Bandcamp / Spotify，可直连桌面客户端播放）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-resource-checker.user.js)**
 
+👉 **[点击一键安装 `ncm-source-switcher.user.js`（独立版：网易云自动换源与百科批量修改助手，在专辑资料修改页一站式批量换源与跨页自动填表）](https://raw.githubusercontent.com/Lucien23s/ncm-album-upload-helper/main/ncm-source-switcher.user.js)**
+
 3. 在你日常浏览器打开网易云音乐新专辑上传页（从任意歌手页点「添加专辑」进入，或直接打开下方链接；若网址缺少 `?artistId=`，脚本会自动补全以避免提交报 400）：
    `https://music.163.com/#/wiki/add-album?artistId=104700`
 4. 点击页面右下角红色悬浮按钮 **`🎵 专辑上传助手`** 即可打开全功能工作台！
