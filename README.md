@@ -7,9 +7,9 @@
 
 [![Browser](https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://www.tampermonkey.net/)
 [![Userscript](https://img.shields.io/badge/Engine-Tampermonkey%20%7C%20Violentmonkey-00485B?style=flat-square&logo=tampermonkey&logoColor=white)](https://www.tampermonkey.net/)
-[![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.0.84-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
-[![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.2.0-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
-[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.2.0-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
+[![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.0.85-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
+[![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.2.1-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
+[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.2.1-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
 
 </div>
 
@@ -26,9 +26,9 @@
 
 | 脚本模块 | 适用场景与生效页面 | 版本 | 一键安装 |
 | :--- | :--- | :---: | :---: |
-| **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.0.84` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
-| **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.2.0` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
-| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 批改资料**<br>网易云「专辑/单曲资料修改」页 | `v1.2.0` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
+| **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.0.85` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
+| **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.2.1` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
+| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 批改资料**<br>网易云「专辑/单曲资料修改」页 | `v1.2.1` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
 
 > [!TIP]
 > **组合联动规则（不装多余脚本，绝不出现多余按钮）**

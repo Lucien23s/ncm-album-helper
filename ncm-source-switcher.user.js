@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.0
+// @version      1.2.1
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、官方222语种/26曲风、①②③④格式规范化与标点检测、1:1封面处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -60,16 +60,27 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.0";
+      : "1.2.1";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
-  // ONLY announce presence for NCM Resource Checker and exit immediately (<0.1ms).
+  // stay 100% silent on Cloudflare/security-challenge pages, and on genuine album pages
+  // announce presence via dataset (no unsafeWindow mutation!) for NCM Resource Checker.
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
-      const targetWin = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      const info = { version: SCRIPT_VERSION };
-      targetWin.__NCM_SOURCE_SWITCHER_INSTALLED__ = info;
-      window.dispatchEvent(new CustomEvent("ncm-source-switcher:present", { detail: info }));
+      const title = String(document.title || "");
+      const isChallenge =
+        /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
+          title
+        ) ||
+        !!document.querySelector(
+          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, script[src*="/cdn-cgi/challenge-platform/"], script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"]'
+        ) ||
+        (String(location.hostname || "").toLowerCase().endsWith("rateyourmusic.com") && !document.querySelector(".album_title"));
+      if (isChallenge) return;
+      if (document.documentElement && document.documentElement.dataset) {
+        document.documentElement.dataset.ncmSourceSwitcher = SCRIPT_VERSION;
+      }
+      document.dispatchEvent(new CustomEvent("ncm-source-switcher:present", { detail: { version: SCRIPT_VERSION } }));
     } catch (_) {}
     return;
   }

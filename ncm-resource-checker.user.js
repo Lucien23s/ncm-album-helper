@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.0
+// @version      1.2.1
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -19,7 +19,6 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_cookie
-// @grant        unsafeWindow
 // @connect      music.163.com
 // @connect      api.discogs.com
 // @connect      musicbrainz.org
@@ -32,10 +31,38 @@
 (function () {
   "use strict";
 
+  function isChallengeOrErrorPage() {
+    try {
+      const title = String(document.title || "");
+      if (
+        /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|one\s+more\s+step|access\s+denied|security\s+(?:check|verification)|human\s+verification|captcha|cloudflare|rate\s+limit|blocked|请稍候|人机验证|安全验证/i.test(
+          title
+        )
+      ) {
+        return true;
+      }
+      if (
+        document.querySelector(
+          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, .cf-error-details, #turnstile-wrapper, script[src*="/cdn-cgi/challenge-platform/"], script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], #px-captcha, .g-recaptcha'
+        )
+      ) {
+        return true;
+      }
+      const host = String(location.hostname || "").toLowerCase();
+      if (host.endsWith("rateyourmusic.com") && !document.querySelector(".album_title")) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  // Exit completely untouched on Cloudflare / security-verification / error pages
+  if (isChallengeOrErrorPage()) return;
+
   const CHECKER_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.0";
+      : "1.2.1";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -184,8 +211,10 @@
 
   function isUploadHelperInstalled() {
     try {
-      const uw = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      return !!(uw && uw.__NCM_UPLOAD_HELPER_INSTALLED__);
+      if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.ncmUploadHelper) {
+        return true;
+      }
+      return !!(window && window.__NCM_UPLOAD_HELPER_INSTALLED__);
     } catch (_) {
       return false;
     }
@@ -193,8 +222,10 @@
 
   function isSourceSwitcherInstalled() {
     try {
-      const uw = typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
-      return !!(uw && uw.__NCM_SOURCE_SWITCHER_INSTALLED__);
+      if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.ncmSourceSwitcher) {
+        return true;
+      }
+      return !!(window && window.__NCM_SOURCE_SWITCHER_INSTALLED__);
     } catch (_) {
       return false;
     }
@@ -217,25 +248,6 @@
     if (h === "open.spotify.com" && /^\/(?:intl-[a-z-]+\/)?album\/[a-z0-9]+/i.test(p)) return "spotify";
     if ((h === "www.albumoftheyear.org" || h === "albumoftheyear.org") && /^\/album\/\d+-[^/]+\.php$/i.test(p)) return "aoty";
     return "";
-  }
-
-  function isChallengeOrErrorPage() {
-    const title = String(document.title || "");
-    if (
-      /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|one\s+more\s+step|access\s+denied|security\s+check|human\s+verification|captcha|cloudflare|rate\s+limit|blocked|请稍候|人机验证|安全验证/i.test(
-        title
-      )
-    ) {
-      return true;
-    }
-    if (
-      document.querySelector(
-        '#challenge-form, #challenge-running, #challenge-stage, .cf-browser-verification, #cf-wrapper, .cf-error-details, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], #px-captcha, .g-recaptcha'
-      )
-    ) {
-      return true;
-    }
-    return false;
   }
 
   function cleanDiscogsArtistName(name) {
@@ -2117,6 +2129,8 @@
       renderModalContent(lastPageInfo, { loading: false, result: lastResult });
     }
   };
+  document.addEventListener("ncm-upload-helper:present", onCompanionPresent);
+  document.addEventListener("ncm-source-switcher:present", onCompanionPresent);
   window.addEventListener("ncm-upload-helper:present", onCompanionPresent);
   window.addEventListener("ncm-source-switcher:present", onCompanionPresent);
 
