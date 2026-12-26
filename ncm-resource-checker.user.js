@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.1
+// @version      1.2.2
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -23,7 +23,7 @@
 // @connect      api.discogs.com
 // @connect      musicbrainz.org
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.0
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -31,8 +31,28 @@
 (function () {
   "use strict";
 
+  function hasRealAlbumPageContent() {
+    try {
+      const host = String(location.hostname || "").toLowerCase();
+      if (host.endsWith("discogs.com")) {
+        return !!document.querySelector('h1 a[href*="/artist/"], #release-tracklist, [class*="tracklist"], script[type="application/ld+json"]');
+      }
+      if (host.endsWith("rateyourmusic.com")) {
+        return !!document.querySelector(".album_title");
+      }
+      if (host.endsWith("bandcamp.com")) {
+        return !!document.querySelector("#name-section, .trackTitle");
+      }
+      if (host === "www.albumoftheyear.org" || host === "albumoftheyear.org") {
+        return !!document.querySelector(".albumTitle, .albumHeadline");
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function isChallengeOrErrorPage() {
     try {
+      if (hasRealAlbumPageContent()) return false;
       const title = String(document.title || "");
       if (
         /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|one\s+more\s+step|access\s+denied|security\s+(?:check|verification)|human\s+verification|captcha|cloudflare|rate\s+limit|blocked|请稍候|人机验证|安全验证/i.test(
@@ -43,7 +63,7 @@
       }
       if (
         document.querySelector(
-          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, .cf-error-details, #turnstile-wrapper, script[src*="/cdn-cgi/challenge-platform/"], script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], #px-captcha, .g-recaptcha'
+          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, .cf-error-details, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"], iframe[src*="hcaptcha.com"], iframe[src*="recaptcha"], #px-captcha, .g-recaptcha'
         )
       ) {
         return true;
@@ -62,7 +82,7 @@
   const CHECKER_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.1";
+      : "1.2.2";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -1736,14 +1756,34 @@
     const res = stateObj.result;
     const manualSearchQ = encodeURIComponent(`${(info && info.album) || ""} ${(info && info.artists && info.artists[0]) || ""}`.trim());
     const manualSearchUrl = `https://music.163.com/#/search/m/?s=${manualSearchQ}&type=10`;
-    footActions.innerHTML = `<a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-xs">🔍 去网易云网页手动搜 ↗</a>`;
+    const hasExactMatch = !!(res && Array.isArray(res.matches) && res.matches.some((m) => m.matchLevel === "exact"));
+    const canManualMb = !!(res && !hasExactMatch && !res.mbRescueAttempted);
+    footActions.innerHTML =
+      (canManualMb
+        ? `<button type="button" id="rcBtnForceMb" class="rc-btn rc-btn-xs" title="通过 MusicBrainz 查询跨语种译名与艺人化名/成员后再补搜网易云">🌐 跨语种/化名补搜</button>`
+        : "") +
+      `<a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="rc-btn rc-btn-xs">🔍 去网易云网页手动搜 ↗</a>`;
+    const forceMbBtn = modalShadow.getElementById("rcBtnForceMb");
+    if (forceMbBtn) {
+      forceMbBtn.addEventListener("click", () => {
+        if (info && info.site === "手动查询") {
+          startManualDetection(info.album, (info.artists && info.artists[0]) || "", true);
+        } else {
+          startDetection(true, true);
+        }
+      });
+    }
 
     if (!res || !res.matches || !res.matches.length) {
       const isAmb = res && res.isUltraAmbiguous;
       const bannerCls = isAmb ? "rc-status-ambiguous" : "rc-status-notfound";
+      const mbHint =
+        res && res.mbRescueRateLimited
+          ? "（MusicBrainz 当前节点限流，未能完成跨语种补搜）"
+          : "";
       const msg = isAmb
         ? "⚠️ 该专辑的艺人名、专辑名与曲目名均为极高重名短词，自动检索无法可靠确认，请点击下方手动去网易云核对。"
-        : "🔴 网易云音乐暂未检测到该专辑收录。";
+        : `🔴 网易云音乐暂未检测到该专辑收录。${mbHint}`;
       body.innerHTML = `${sourceHtml}<div class="rc-status-banner ${bannerCls}"><span>${msg}</span></div>`;
       return;
     }
@@ -1980,7 +2020,7 @@
     });
   }
 
-  async function startManualDetection(album, artist) {
+  async function startManualDetection(album, artist, forceMusicBrainz = false) {
     if (isChecking) return;
     isChecking = true;
     const manualInfo = {
@@ -1994,11 +2034,15 @@
     };
     openModal();
     checkForCheckerUpdate(false);
-    renderModalContent(manualInfo, { loading: true, progress: "正在检索网易云曲库..." });
+    renderModalContent(manualInfo, {
+      loading: true,
+      progress: forceMusicBrainz ? "正在通过 MusicBrainz 跨语种/化名补搜..." : "正在检索网易云曲库...",
+    });
     try {
       const res = await engine.detectAlbumResources({
         album: manualInfo.album,
         artists: manualInfo.artists,
+        forceMusicBrainz,
         onProgress: (msg) => {
           renderModalContent(manualInfo, { loading: true, progress: msg });
         },
@@ -2015,7 +2059,7 @@
     }
   }
 
-  async function startDetection(force = false) {
+  async function startDetection(force = false, forceMusicBrainz = false) {
     const siteKind = detectSiteKind();
     if (!siteKind) return;
     const info = extractCurrentPageInfo(siteKind);
@@ -2024,7 +2068,7 @@
     openModal();
     checkForCheckerUpdate(false);
 
-    if (!force && lastResult && currentUrlKey === location.href && !isChecking) {
+    if (!force && !forceMusicBrainz && lastResult && currentUrlKey === location.href && !isChecking) {
       renderModalContent(info, { loading: false, result: lastResult });
       return;
     }
@@ -2032,7 +2076,10 @@
     isChecking = true;
     currentUrlKey = location.href;
     checkerSettings = loadCheckerSettings();
-    renderModalContent(info, { loading: true, progress: "正在解析当前页面专辑与曲目信息..." });
+    renderModalContent(info, {
+      loading: true,
+      progress: forceMusicBrainz ? "正在通过 MusicBrainz 跨语种/化名补搜..." : "正在解析当前页面专辑与曲目信息...",
+    });
 
     try {
       const res = await engine.detectAlbumResources({
@@ -2045,6 +2092,7 @@
         discogsToken: checkerSettings.discogsToken || "",
         year: info.year,
         tracks: info.tracks,
+        forceMusicBrainz,
         onProgress: (msg) => {
           renderModalContent(info, { loading: true, progress: msg });
         },

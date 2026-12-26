@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.85
+// @version      2.0.86
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -56,17 +56,24 @@
   // announce presence via dataset (no unsafeWindow mutation!) for NCM Resource Checker.
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
+      const host = String(location.hostname || "").toLowerCase();
+      const hasRealContent =
+        (host.endsWith("discogs.com") && !!document.querySelector('h1 a[href*="/artist/"], #release-tracklist, [class*="tracklist"], script[type="application/ld+json"]')) ||
+        (host.endsWith("rateyourmusic.com") && !!document.querySelector(".album_title")) ||
+        (host.endsWith("bandcamp.com") && !!document.querySelector("#name-section, .trackTitle")) ||
+        ((host === "www.albumoftheyear.org" || host === "albumoftheyear.org") && !!document.querySelector(".albumTitle, .albumHeadline"));
       const title = String(document.title || "");
       const isChallenge =
-        /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
+        !hasRealContent &&
+        (/just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
           title
         ) ||
-        !!document.querySelector(
-          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, script[src*="/cdn-cgi/challenge-platform/"], script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"]'
-        ) ||
-        (String(location.hostname || "").toLowerCase().endsWith("rateyourmusic.com") && !document.querySelector(".album_title"));
+          !!document.querySelector(
+            '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]'
+          ) ||
+          (host.endsWith("rateyourmusic.com") && !document.querySelector(".album_title")));
       if (isChallenge) return;
-      const ver = "2.0.85";
+      const ver = "2.0.86";
       if (document.documentElement && document.documentElement.dataset) {
         document.documentElement.dataset.ncmUploadHelper = ver;
       }
@@ -748,7 +755,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.85";
+  const SCRIPT_VERSION = "2.0.86";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 

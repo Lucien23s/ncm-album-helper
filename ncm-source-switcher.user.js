@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.1
+// @version      1.2.2
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：多平台参考资料检索、本地无损音频智能匹配、官方222语种/26曲风、①②③④格式规范化与标点检测、1:1封面处理、专辑与单曲自动跨页逐首换源填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -48,7 +48,7 @@
 // @connect      music.163.com
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.0
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.1.1
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
@@ -60,22 +60,29 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.1";
+      : "1.2.2";
 
   // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
   // stay 100% silent on Cloudflare/security-challenge pages, and on genuine album pages
   // announce presence via dataset (no unsafeWindow mutation!) for NCM Resource Checker.
   if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
     try {
+      const host = String(location.hostname || "").toLowerCase();
+      const hasRealContent =
+        (host.endsWith("discogs.com") && !!document.querySelector('h1 a[href*="/artist/"], #release-tracklist, [class*="tracklist"], script[type="application/ld+json"]')) ||
+        (host.endsWith("rateyourmusic.com") && !!document.querySelector(".album_title")) ||
+        (host.endsWith("bandcamp.com") && !!document.querySelector("#name-section, .trackTitle")) ||
+        ((host === "www.albumoftheyear.org" || host === "albumoftheyear.org") && !!document.querySelector(".albumTitle, .albumHeadline"));
       const title = String(document.title || "");
       const isChallenge =
-        /just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
+        !hasRealContent &&
+        (/just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
           title
         ) ||
-        !!document.querySelector(
-          '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, script[src*="/cdn-cgi/challenge-platform/"], script[src*="challenges.cloudflare.com"], iframe[src*="challenges.cloudflare.com"]'
-        ) ||
-        (String(location.hostname || "").toLowerCase().endsWith("rateyourmusic.com") && !document.querySelector(".album_title"));
+          !!document.querySelector(
+            '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]'
+          ) ||
+          (host.endsWith("rateyourmusic.com") && !document.querySelector(".album_title")));
       if (isChallenge) return;
       if (document.documentElement && document.documentElement.dataset) {
         document.documentElement.dataset.ncmSourceSwitcher = SCRIPT_VERSION;
