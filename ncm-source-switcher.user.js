@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.2
+// @version      1.4.3
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.2";
+      : "1.4.3";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -3186,10 +3186,16 @@
     .field-use-btn.applied { background: #16a34a; border-color: #16a34a; color: #fff; }
     .field-use-btn.applied:hover { background: #15803d; border-color: #15803d; color: #fff; }
     .field-use-btn.active { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8; }
+    .cand-tracks-actions {
+      display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 82px; flex-shrink: 0;
+    }
+    .cand-tracks-actions-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    }
     .field-use-btn.field-pick-btn { width: 26px; padding: 0; }
     .field-use-btn.field-toggle-btn { width: 52px; padding: 0; }
     .field-use-btn.field-source-btn { width: 64px; padding: 0; }
-    .field-use-btn.field-ref-btn { width: 64px; padding: 0; }
+    .field-use-btn.field-ref-btn { width: 100%; padding: 0; }
     .btn-use-all-fixed { width: 64px !important; height: 24px; padding: 0 !important; justify-content: center; box-sizing: border-box; white-space: nowrap; }
     .btn-use-all-fixed.applied { background: #16a34a !important; border-color: #16a34a !important; color: #fff !important; }
     .btn-use-all-fixed.applied:hover { background: #15803d !important; border-color: #15803d !important; color: #fff !important; }
@@ -6957,13 +6963,18 @@
             : "将此参考源曲目名覆写到下方单曲草稿，并设为三源对比参考源";
         const tracksUseOrCheck =
           trkCmpInfo.status === "same"
-            ? `<span class="cmp-same-check" title="曲目名称与曲序均与网易云一致">✓</span>`
+            ? `<span style="display:inline-flex;width:26px;justify-content:center;"><span class="cmp-same-check" title="曲目名称与曲序均与网易云一致">✓</span></span>`
             : `<button type="button" class="field-use-btn field-pick-btn${applied.tracks ? " applied" : ""}" data-use="tracks" data-orig-title="${escapeHtml(tracksUseTitle)}" title="${escapeHtml(applied.tracks ? "已选用此项（修改单曲或改选其他源后自动取消）" : tracksUseTitle)}">${applied.tracks ? "✓" : "选"}</button>`;
         const tracksCellHtml = trackCount
           ? `<div class="cand-cell nowrap">
                <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首名异</div>` : ""}${trkCmpInfo.orderDiffCount > 0 ? `<div style="font-size:10.5px;color:#1d4ed8;">曲序/分碟不同</div>` : ""}</span>
-               <button type="button" class="field-use-btn field-toggle-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
-               ${tracksUseOrCheck}
+               <div class="cand-tracks-actions">
+                 <div class="cand-tracks-actions-top">
+                   <button type="button" class="field-use-btn field-toggle-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
+                   ${tracksUseOrCheck}
+                 </div>
+                 <button type="button" class="field-use-btn field-ref-btn${isSelected ? " active" : ""}" data-set-ref="${idx}" title="${isSelected ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）" : "不覆盖表单，仅切换为下方单曲三源对比的参考源"}">${isSelected ? "✓ 对比中" : "仅作对比"}</button>
+               </div>
              </div>`
           : `<span style="color:#94a3b8;">0 首</span>`;
         const linkCellHtml = c.url
@@ -6986,7 +6997,6 @@
             <td class="cand-nowrap cand-center-cell">
               <div class="cand-link-stack">
                 <button type="button" class="btn btn-primary btn-xs btn-use-all-fixed${applied.all ? " applied" : ""}" data-use-all="${idx}" title="${applied.all ? "已全选用此参考源（修改任一字段或改选其他源后自动取消）" : "一键选用此参考源全部资料"}">${applied.all ? "✓ 已全选" : "全选用"}</button>
-                <button type="button" class="field-use-btn field-ref-btn${isSelected ? " active" : ""}" data-set-ref="${idx}" title="${isSelected ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）" : "不覆盖表单，仅切换为下方单曲三源对比的参考源"}">${isSelected ? "✓ 对比中" : "仅作对比"}</button>
               </div>
             </td>
           </tr>
