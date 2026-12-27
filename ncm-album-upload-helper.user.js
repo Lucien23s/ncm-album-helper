@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.86
+// @version      2.0.87
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -10,16 +10,6 @@
 // @match        https://music.163.com/#/wiki/contribution*
 // @match        https://music.163.com/artist*
 // @match        https://music.163.com/#/artist*
-// @match        https://www.discogs.com/*release/*
-// @match        https://www.discogs.com/*master/*
-// @match        https://discogs.com/*release/*
-// @match        https://discogs.com/*master/*
-// @match        https://rateyourmusic.com/release/*
-// @match        https://*.bandcamp.com/album/*
-// @match        https://*.bandcamp.com/track/*
-// @match        https://open.spotify.com/*
-// @match        https://www.albumoftheyear.org/album/*
-// @match        https://albumoftheyear.org/album/*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -51,36 +41,13 @@
 (function () {
   "use strict";
 
-  // On external music catalog sites (Discogs / RYM / Bandcamp / Spotify / AOTY),
-  // stay 100% silent on Cloudflare/security-challenge pages, and on genuine album pages
-  // announce presence via dataset (no unsafeWindow mutation!) for NCM Resource Checker.
-  if (typeof location !== "undefined" && !String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
-    try {
-      const host = String(location.hostname || "").toLowerCase();
-      const hasRealContent =
-        (host.endsWith("discogs.com") && !!document.querySelector('h1 a[href*="/artist/"], #release-tracklist, [class*="tracklist"], script[type="application/ld+json"]')) ||
-        (host.endsWith("rateyourmusic.com") && !!document.querySelector(".album_title")) ||
-        (host.endsWith("bandcamp.com") && !!document.querySelector("#name-section, .trackTitle")) ||
-        ((host === "www.albumoftheyear.org" || host === "albumoftheyear.org") && !!document.querySelector(".albumTitle, .albumHeadline"));
-      const title = String(document.title || "");
-      const isChallenge =
-        !hasRealContent &&
-        (/just\s+a\s+moment|attention\s+required|verify\s+you\s+are\s+human|checking\s+your\s+browser|security\s+(?:check|verification)|captcha|cloudflare|请稍候|人机验证|安全验证/i.test(
-          title
-        ) ||
-          !!document.querySelector(
-            '#challenge-form, #challenge-running, #challenge-stage, #challenge-error-text, .cf-browser-verification, #cf-wrapper, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]'
-          ) ||
-          (host.endsWith("rateyourmusic.com") && !document.querySelector(".album_title")));
-      if (isChallenge) return;
-      const ver = "2.0.86";
-      if (document.documentElement && document.documentElement.dataset) {
-        document.documentElement.dataset.ncmUploadHelper = ver;
-      }
-      document.dispatchEvent(new CustomEvent("ncm-upload-helper:present", { detail: { version: ver } }));
-    } catch (_) {}
-    return;
-  }
+  // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
+  // installation without this script ever injecting into external sites like RYM / Discogs.
+  try {
+    if (typeof location !== "undefined" && String(location.hostname || "").toLowerCase().endsWith("music.163.com")) {
+      document.cookie = "ncm_ah_upload=1; path=/; max-age=31536000; SameSite=Lax";
+    }
+  } catch (_) {}
 
   function parseNcmArtistPageId(pathname, search) {
     if (!/^\/artist\/?$/.test(String(pathname || ""))) return "";
@@ -755,7 +722,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.86";
+  const SCRIPT_VERSION = "2.0.87";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 

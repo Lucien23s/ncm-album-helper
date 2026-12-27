@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.2
+// @version      1.2.3
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -15,6 +15,8 @@
 // @match        https://www.albumoftheyear.org/album/*
 // @match        https://albumoftheyear.org/album/*
 // @run-at       document-idle
+// @sandbox      DOM
+// @noframes
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
@@ -82,7 +84,7 @@
   const CHECKER_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.2";
+      : "1.2.3";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -127,6 +129,28 @@
     });
   }
 
+  function readNcmCompanionCookies() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof GM_cookie !== "undefined" && GM_cookie && typeof GM_cookie.list === "function") {
+          GM_cookie.list({ domain: "music.163.com" }, (cookies, err) => {
+            if (!err && Array.isArray(cookies)) {
+              const hasUpload = cookies.some((c) => c && c.name === "ncm_ah_upload" && String(c.value || "").trim());
+              const hasSwitcher = cookies.some((c) => c && c.name === "ncm_ah_switcher" && String(c.value || "").trim());
+              resolve({ hasUpload, hasSwitcher });
+              return;
+            }
+            resolve({ hasUpload: false, hasSwitcher: false });
+          });
+          return;
+        }
+      } catch (_) {}
+      resolve({ hasUpload: false, hasSwitcher: false });
+    });
+  }
+
+  let detectedCompanionState = { hasUpload: false, hasSwitcher: false, checked: false };
+
   function loadCheckerSettings() {
     try {
       const raw = typeof GM_getValue === "function" ? GM_getValue(SETTINGS_KEY, "") : "";
@@ -134,9 +158,11 @@
       return {
         discogsToken: String((parsed && parsed.discogsToken) || "").trim(),
         skipClientPlayConfirm: !!(parsed && parsed.skipClientPlayConfirm),
+        showUploadBtn: parsed && typeof parsed.showUploadBtn === "boolean" ? parsed.showUploadBtn : null,
+        showSwitcherBtn: parsed && typeof parsed.showSwitcherBtn === "boolean" ? parsed.showSwitcherBtn : null,
       };
     } catch (_) {
-      return { discogsToken: "", skipClientPlayConfirm: false };
+      return { discogsToken: "", skipClientPlayConfirm: false, showUploadBtn: null, showSwitcherBtn: null };
     }
   }
 
@@ -147,6 +173,10 @@
         next && next.discogsToken !== undefined ? String(next.discogsToken || "").trim() : prev.discogsToken,
       skipClientPlayConfirm:
         next && next.skipClientPlayConfirm !== undefined ? !!next.skipClientPlayConfirm : prev.skipClientPlayConfirm,
+      showUploadBtn:
+        next && next.showUploadBtn !== undefined ? next.showUploadBtn : prev.showUploadBtn,
+      showSwitcherBtn:
+        next && next.showSwitcherBtn !== undefined ? next.showSwitcherBtn : prev.showSwitcherBtn,
     };
     try {
       if (typeof GM_setValue === "function") {
@@ -229,12 +259,27 @@
       .replace(/'/g, "&#39;");
   }
 
+  async function refreshCompanionPresence() {
+    try {
+      const c = await readNcmCompanionCookies();
+      detectedCompanionState = {
+        hasUpload: !!(detectedCompanionState.hasUpload || c.hasUpload),
+        hasSwitcher: !!(detectedCompanionState.hasSwitcher || c.hasSwitcher),
+        checked: true,
+      };
+    } catch (_) {}
+  }
+
   function isUploadHelperInstalled() {
     try {
+      if (checkerSettings && typeof checkerSettings.showUploadBtn === "boolean") {
+        return checkerSettings.showUploadBtn;
+      }
+      if (detectedCompanionState.hasUpload) return true;
       if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.ncmUploadHelper) {
         return true;
       }
-      return !!(window && window.__NCM_UPLOAD_HELPER_INSTALLED__);
+      return false;
     } catch (_) {
       return false;
     }
@@ -242,10 +287,14 @@
 
   function isSourceSwitcherInstalled() {
     try {
+      if (checkerSettings && typeof checkerSettings.showSwitcherBtn === "boolean") {
+        return checkerSettings.showSwitcherBtn;
+      }
+      if (detectedCompanionState.hasSwitcher) return true;
       if (document.documentElement && document.documentElement.dataset && document.documentElement.dataset.ncmSourceSwitcher) {
         return true;
       }
-      return !!(window && window.__NCM_SOURCE_SWITCHER_INSTALLED__);
+      return false;
     } catch (_) {
       return false;
     }
@@ -1341,6 +1390,16 @@
               <input type="checkbox" id="rcChkSkipPlayConfirm" />
               <span>点击「客户端直接播放」时跳过替换播放列表的确认提示</span>
             </label>
+            <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:2px;">
+              <label class="rc-confirm-check" title="未装上传助手时默认隐藏；访问过网易云上传页后会自动启用，也可在此手动开关">
+                <input type="checkbox" id="rcChkShowUploadBtn" />
+                <span>无音源时显示「去上传助手上传」</span>
+              </label>
+              <label class="rc-confirm-check" title="未装换源助手时默认隐藏；访问过网易云资料修改页后会自动启用，也可在此手动开关">
+                <input type="checkbox" id="rcChkShowSwitcherBtn" />
+                <span>已收录卡片显示「去换源/改资料」</span>
+              </label>
+            </div>
             <div class="rc-drawer-row" style="justify-content:space-between;padding-top:6px;border-top:1px solid #e2e8f0;">
               <span id="rcCacheHealthText" class="rc-hint">搜索缓存：-</span>
               <button type="button" id="rcBtnClearCache" class="rc-btn rc-btn-xs">🗑️ 清空搜索缓存</button>
@@ -1418,6 +1477,8 @@
     const manualDrawer = modalShadow.getElementById("rcManualDrawer");
     const tokenInput = modalShadow.getElementById("rcInputDiscogsToken");
     const skipConfirmChk = modalShadow.getElementById("rcChkSkipPlayConfirm");
+    const showUploadChk = modalShadow.getElementById("rcChkShowUploadBtn");
+    const showSwitcherChk = modalShadow.getElementById("rcChkShowSwitcherBtn");
     const settingsMsg = modalShadow.getElementById("rcSettingsMsg");
     const cacheHealthEl = modalShadow.getElementById("rcCacheHealthText");
     const toastBar = modalShadow.getElementById("rcToast");
@@ -1462,6 +1523,8 @@
         tokenInput.value = checkerSettings.discogsToken || "";
         tokenInput.type = "password";
         if (skipConfirmChk) skipConfirmChk.checked = !!checkerSettings.skipClientPlayConfirm;
+        if (showUploadChk) showUploadChk.checked = isUploadHelperInstalled();
+        if (showSwitcherChk) showSwitcherChk.checked = isSourceSwitcherInstalled();
         refreshCacheHealthUi();
       }
     });
@@ -1481,6 +1544,18 @@
     if (skipConfirmChk) {
       skipConfirmChk.addEventListener("change", () => {
         checkerSettings = saveCheckerSettings({ skipClientPlayConfirm: !!skipConfirmChk.checked });
+      });
+    }
+    if (showUploadChk) {
+      showUploadChk.addEventListener("change", () => {
+        checkerSettings = saveCheckerSettings({ showUploadBtn: !!showUploadChk.checked });
+        if (lastPageInfo && lastResult && !isChecking) renderModalContent(lastPageInfo, { loading: false, result: lastResult });
+      });
+    }
+    if (showSwitcherChk) {
+      showSwitcherChk.addEventListener("change", () => {
+        checkerSettings = saveCheckerSettings({ showSwitcherBtn: !!showSwitcherChk.checked });
+        if (lastPageInfo && lastResult && !isChecking) renderModalContent(lastPageInfo, { loading: false, result: lastResult });
       });
     }
 
@@ -2034,6 +2109,7 @@
     };
     openModal();
     checkForCheckerUpdate(false);
+    await refreshCompanionPresence();
     renderModalContent(manualInfo, {
       loading: true,
       progress: forceMusicBrainz ? "正在通过 MusicBrainz 跨语种/化名补搜..." : "正在检索网易云曲库...",
@@ -2067,6 +2143,7 @@
     lastPageInfo = info;
     openModal();
     checkForCheckerUpdate(false);
+    await refreshCompanionPresence();
 
     if (!force && !forceMusicBrainz && lastResult && currentUrlKey === location.href && !isChecking) {
       renderModalContent(info, { loading: false, result: lastResult });
