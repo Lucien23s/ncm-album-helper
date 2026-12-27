@@ -1,11 +1,13 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.3.0
-// @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表并定位到提交审核前
+// @version      1.4.0
+// @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
 // @match        https://music.163.com/#/wiki/album*
+// @match        https://music.163.com/wiki/album-repeat-error*
+// @match        https://music.163.com/#/wiki/album-repeat-error*
 // @match        https://music.163.com/wiki/song*
 // @match        https://music.163.com/#/wiki/song*
 // @run-at       document-idle
@@ -39,7 +41,7 @@
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.2.0
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.0
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // ==/UserScript==
@@ -50,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.3.0";
+      : "1.4.0";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -78,11 +80,12 @@
     documents: "系统「文档」文件夹",
   };
 
-  // Run ONLY inside the actual /wiki/album or /wiki/song frame (not the outer #/ shell)
+  // Run ONLY inside the actual /wiki/album, /wiki/album-repeat-error, or /wiki/song frame (not outer #/ shell)
   const pathname = String((typeof location !== "undefined" && location.pathname) || "");
   const isAlbumWikiPage = /^\/wiki\/album(?:\/|$)/.test(pathname);
+  const isRepeatErrorWikiPage = /^\/wiki\/album-repeat-error(?:\/|$)/.test(pathname);
   const isSongWikiPage = /^\/wiki\/song(?:\/|$)/.test(pathname);
-  if (!isAlbumWikiPage && !isSongWikiPage) return;
+  if (!isAlbumWikiPage && !isRepeatErrorWikiPage && !isSongWikiPage) return;
 
   const Eng =
     (typeof globalThis !== "undefined" && globalThis.NcmSourceEngines) ||
@@ -673,6 +676,37 @@
         }
       }
       toRemove.forEach((k) => localStorage.removeItem(k));
+    } catch (_) {}
+  }
+
+  function getRepeatJobKey(albumId) {
+    return `ncm_sw_repeat_job_${String(albumId || "").trim()}`;
+  }
+
+  function saveRepeatErrorJob(albumId, job) {
+    try {
+      const key = getRepeatJobKey(albumId);
+      if (!job) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify({ ...job, albumId: String(albumId), createdAt: Date.now() }));
+    } catch (_) {}
+  }
+
+  function loadRepeatErrorJob(albumId) {
+    try {
+      const raw = localStorage.getItem(getRepeatJobKey(albumId));
+      if (!raw) return null;
+      const obj = JSON.parse(raw);
+      if (!obj || !Array.isArray(obj.links) || !obj.links.length) return null;
+      if (Date.now() - Number(obj.createdAt || 0) > 20 * 60 * 1000) return null;
+      return obj;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function clearRepeatErrorJob(albumId) {
+    try {
+      localStorage.removeItem(getRepeatJobKey(albumId));
     } catch (_) {}
   }
 
@@ -1616,6 +1650,631 @@
       appliedMode,
       recommendedMode,
     };
+  }
+
+  // =========================================================================
+  // 4B. /wiki/album Live Tracklist Disc Splitting & Drag-Sort Automation
+  // =========================================================================
+  function getWikiSongsContainer() {
+    return document.getElementById("songs") || getFieldContainerByIdOrLabel("f-songs", "歌曲列表");
+  }
+
+  function getWikiDiscBlocks() {
+    const container = getWikiSongsContainer();
+    if (!container) return [];
+    const blocks = [];
+    for (const child of Array.from(container.children)) {
+      const txt = String(child.innerText || "");
+      const m = txt.match(/Disc\s*0*(\d+)/i);
+      const table = child.querySelector("table");
+      if (m && table) {
+        blocks.push({
+          discNo: parseInt(m[1], 10) || blocks.length + 1,
+          discLabel: `Disc ${String(parseInt(m[1], 10) || blocks.length + 1).padStart(2, "0")}`,
+          el: child,
+          table,
+        });
+      }
+    }
+    return blocks;
+  }
+
+  function readWikiDiscRows(discBlock) {
+    if (!discBlock || !discBlock.table) return [];
+    const tbody = discBlock.table.querySelector("tbody");
+    if (!tbody) return [];
+    const out = [];
+    const allTrs = Array.from(tbody.children).filter((el) => el.tagName === "TR");
+    for (let domIdx = 0; domIdx < allTrs.length; domIdx++) {
+      const tr = allTrs[domIdx];
+      if (tr.classList.contains("ant-table-measure-row") || tr.classList.contains("ant-table-placeholder")) continue;
+      const link = tr.querySelector('a[href*="song?id="], a[href*="songId="]');
+      let songId = "";
+      if (link) {
+        const href = String(link.getAttribute("href") || "");
+        const sm = href.match(/[?&](?:id|songId)=(\d+)/i);
+        if (sm) songId = sm[1];
+      }
+      const tds = Array.from(tr.querySelectorAll("td"));
+      const no = parseInt(String((tds[0] && tds[0].innerText) || "").trim(), 10) || out.length + 1;
+      const songName = String((tds[1] && tds[1].innerText) || "").trim();
+      out.push({ tr, domIdx, listIdx: out.length, songId, no, songName });
+    }
+    return out;
+  }
+
+  function findWikiSongControlButton(scopeEl, labelRe) {
+    if (!scopeEl) return null;
+    return Array.from(scopeEl.querySelectorAll("button")).find(
+      (b) => isElVisible(b) && !b.disabled && labelRe.test(String(b.innerText || "").replace(/\s+/g, ""))
+    ) || null;
+  }
+
+  async function dragWikiDiscRow(discBlock, fromListIdx, toListIdx) {
+    const rows = readWikiDiscRows(discBlock);
+    const fromItem = rows[fromListIdx];
+    const toItem = rows[toListIdx];
+    if (!fromItem || !toItem || fromListIdx === toListIdx) return false;
+    const handle = fromItem.tr.querySelector(".anticon") || fromItem.tr.querySelector("svg")?.closest("span");
+    if (!handle) return false;
+
+    const beforeIds = rows.map((r) => r.songId || r.songName).join("|");
+    fromItem.tr.scrollIntoView({ block: "center" });
+    await sleep(60);
+
+    // Drive react-drag-listview (86Tm): mousedown on .anticon -> dragstart -> dragenter -> dragend
+    let dt = null;
+    try {
+      dt = new DataTransfer();
+    } catch (_) {
+      dt = { setData() {}, getData() { return ""; }, effectAllowed: "move", dropEffect: "move" };
+    }
+    const dispatchDrag = (target, type) => {
+      let ev;
+      try {
+        ev = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt });
+      } catch (_) {
+        ev = new Event(type, { bubbles: true, cancelable: true });
+        try { Object.defineProperty(ev, "dataTransfer", { value: dt }); } catch (__) {}
+      }
+      target.dispatchEvent(ev);
+    };
+
+    handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
+    await sleep(45);
+    dispatchDrag(fromItem.tr, "dragstart");
+    await sleep(60);
+    dispatchDrag(toItem.tr, "dragenter");
+    await sleep(60);
+    dispatchDrag(toItem.tr, "dragover");
+    await sleep(30);
+    dispatchDrag(fromItem.tr, "dragend");
+    await sleep(180);
+
+    const afterIds = readWikiDiscRows(discBlock).map((r) => r.songId || r.songName).join("|");
+    return afterIds !== beforeIds;
+  }
+
+  async function moveWikiSongsAcrossDiscs(originDiscBlock, songIdSet, targetDiscNo, logFn = () => {}) {
+    const btn = findWikiSongControlButton(originDiscBlock.el, /调整歌曲盘符/);
+    if (!btn) {
+      logFn(`  [提示] Disc ${String(originDiscBlock.discNo).padStart(2, "0")} 未找到「调整歌曲盘符」按钮（可能无权限或单碟锁定）`);
+      return false;
+    }
+    btn.scrollIntoView({ block: "center" });
+    await sleep(80);
+    btn.click();
+
+    const modal = await waitForCondition(() => {
+      return Array.from(document.querySelectorAll(".ant-modal")).find(
+        (m) => isElVisible(m) && String((m.querySelector(".ant-modal-title") && m.querySelector(".ant-modal-title").innerText) || "").includes("调整歌曲盘符")
+      ) || false;
+    }, 5000, 120);
+    if (!modal) return false;
+    await sleep(220);
+
+    // Map live origin disc rows (no -> songId) so we match exact modal checkboxes
+    const originRows = readWikiDiscRows(originDiscBlock);
+    const targetNos = new Set();
+    for (const r of originRows) {
+      if (r.songId && songIdSet.has(String(r.songId))) targetNos.add(String(r.no));
+    }
+
+    const modalTrs = Array.from(modal.querySelectorAll("tbody tr")).filter(
+      (tr) => !tr.classList.contains("ant-table-measure-row") && !tr.classList.contains("ant-table-placeholder")
+    );
+    let ticked = 0;
+    for (const tr of modalTrs) {
+      const rowKey = String(tr.getAttribute("data-row-key") || "").trim();
+      const tds = Array.from(tr.querySelectorAll("td"));
+      const noTxt = rowKey || String((tds[1] && tds[1].innerText) || "").trim();
+      if (targetNos.has(noTxt)) {
+        const cb = tr.querySelector('input[type="checkbox"]');
+        if (cb && !cb.checked) {
+          cb.click();
+          ticked += 1;
+          await sleep(60);
+        }
+      }
+    }
+    if (!ticked) {
+      const cancelBtn = Array.from(modal.querySelectorAll("button")).find((b) => /取消/.test(b.innerText || ""));
+      if (cancelBtn) cancelBtn.click();
+      await sleep(200);
+      return false;
+    }
+
+    // Select target disc in the modal's "移动到光盘" AntD Select
+    const targetLabel = `Disc ${String(targetDiscNo).padStart(2, "0")}`;
+    const selBox = modal.querySelector(".ant-select");
+    if (!selBox) return false;
+    const trigger = selBox.querySelector(".ant-select-selector") || selBox;
+    clickAntTrigger(trigger);
+    await sleep(220);
+
+    const opt = await waitForCondition(() => {
+      const dd = findOpenDropdownForSelect(selBox);
+      if (!dd) return false;
+      const items = Array.from(dd.querySelectorAll('.ant-select-item-option, [role="option"]')).filter(isElVisible);
+      return items.find((el) => String(el.innerText || "").trim() === targetLabel) ||
+        items.find((el) => String(el.innerText || "").includes(targetLabel)) ||
+        false;
+    }, 3000, 120);
+    if (!opt) {
+      safeDismissDropdown();
+      return false;
+    }
+    opt.click();
+    await sleep(200);
+
+    const okBtn = modal.querySelector(".ant-modal-footer .ant-btn-primary") ||
+      Array.from(modal.querySelectorAll("button")).find((b) => /^\s*确\s*定\s*$/.test(String(b.innerText || "").trim()));
+    if (!okBtn) return false;
+    okBtn.click();
+    await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 5000, 140);
+    await sleep(280);
+    return true;
+  }
+
+  async function applyWikiAlbumDiscAndTrackOrder(trackOrderDiff, logFn = () => {}) {
+    if (!trackOrderDiff || !trackOrderDiff.changed || !Array.isArray(trackOrderDiff.targetOrder) || !trackOrderDiff.targetOrder.length) {
+      return { ok: true, reason: "no_change" };
+    }
+    const container = getWikiSongsContainer();
+    if (!container) return { ok: false, reason: "未找到歌曲列表区域" };
+
+    const targetOrder = trackOrderDiff.targetOrder;
+    const targetDiscCount = targetOrder.reduce((m, x) => Math.max(m, Number(x.disc || 1)), 1);
+    const targetDiscBySongId = new Map(targetOrder.map((x) => [String(x.songId), Number(x.disc || 1)]));
+
+    // Step 1: Add discs until we have at least targetDiscCount discs
+    let blocks = getWikiDiscBlocks();
+    let addGuard = 0;
+    while (blocks.length < targetDiscCount && addGuard < 12) {
+      addGuard += 1;
+      const addBtn = findWikiSongControlButton(container, /添加光盘/);
+      if (!addBtn) {
+        logFn("  [提示] 当前专辑页未提供「添加光盘」按钮（可能已锁定分碟权限），跳过分碟操作");
+        break;
+      }
+      const prevLen = blocks.length;
+      addBtn.scrollIntoView({ block: "center" });
+      await sleep(80);
+      addBtn.click();
+      await waitForCondition(() => getWikiDiscBlocks().length > prevLen, 3000, 120);
+      await sleep(180);
+      blocks = getWikiDiscBlocks();
+    }
+
+    // Step 2: Move songs that belong to a different disc using "调整歌曲盘符"
+    if (blocks.length >= 2) {
+      for (let pass = 0; pass < 16; pass++) {
+        blocks = getWikiDiscBlocks();
+        let movedAny = false;
+        for (const blk of blocks) {
+          const rows = readWikiDiscRows(blk);
+          const byTargetDisc = new Map();
+          for (const r of rows) {
+            if (!r.songId) continue;
+            const wantDisc = targetDiscBySongId.get(String(r.songId));
+            if (wantDisc && wantDisc !== blk.discNo && wantDisc <= blocks.length) {
+              if (!byTargetDisc.has(wantDisc)) byTargetDisc.set(wantDisc, new Set());
+              byTargetDisc.get(wantDisc).add(String(r.songId));
+            }
+          }
+          for (const [wantDisc, idSet] of byTargetDisc.entries()) {
+            logFn(`  移动 ${idSet.size} 首歌曲：Disc ${String(blk.discNo).padStart(2, "0")} → Disc ${String(wantDisc).padStart(2, "0")}`);
+            const ok = await moveWikiSongsAcrossDiscs(blk, idSet, wantDisc, logFn);
+            if (ok) {
+              movedAny = true;
+              break;
+            }
+          }
+          if (movedAny) break;
+        }
+        if (!movedAny) break;
+      }
+    }
+
+    // Step 3: Delete trailing empty discs if merged down to fewer discs
+    blocks = getWikiDiscBlocks();
+    for (let i = blocks.length - 1; i >= targetDiscCount; i--) {
+      const blk = blocks[i];
+      if (!blk || readWikiDiscRows(blk).length > 0) continue;
+      const delBtn = findWikiSongControlButton(blk.el, /删除光盘/);
+      if (!delBtn) continue;
+      delBtn.scrollIntoView({ block: "center" });
+      await sleep(80);
+      delBtn.click();
+      const confirmBtn = await waitForCondition(() => {
+        const pops = Array.from(document.querySelectorAll(".ant-popover, .ant-popconfirm")).filter(isElVisible);
+        for (const p of pops) {
+          const ok = p.querySelector(".ant-btn-primary") || Array.from(p.querySelectorAll("button")).find((b) => /确定/.test(b.innerText || ""));
+          if (ok) return ok;
+        }
+        return false;
+      }, 2500, 100);
+      if (confirmBtn) {
+        confirmBtn.click();
+        await sleep(260);
+      }
+    }
+
+    // Step 4: Sort tracks within each disc to match exact target order
+    blocks = getWikiDiscBlocks();
+    let totalMoves = 0;
+    let sortBlocked = false;
+    for (const blk of blocks) {
+      const wantIds = targetOrder.filter((x) => Number(x.disc || 1) === blk.discNo).map((x) => String(x.songId));
+      if (wantIds.length <= 1) continue;
+      for (let targetIdx = 0; targetIdx < wantIds.length; targetIdx++) {
+        const liveRows = readWikiDiscRows(blk);
+        const wantId = wantIds[targetIdx];
+        const curIdx = liveRows.findIndex((r) => String(r.songId) === wantId);
+        if (curIdx < 0 || curIdx === targetIdx) continue;
+        const ok = await dragWikiDiscRow(blk, curIdx, targetIdx);
+        if (!ok) {
+          sortBlocked = true;
+          logFn(`  [提示] Disc ${String(blk.discNo).padStart(2, "0")} 拖拽排序未生效（可能已锁定排序权限），请提交前手动核对曲序`);
+          break;
+        }
+        totalMoves += 1;
+      }
+    }
+
+    return { ok: !sortBlocked, moves: totalMoves, reason: sortBlocked ? "部分曲序未完成拖拽" : "" };
+  }
+
+  // =========================================================================
+  // 4C. REPEAT-ERROR WORKER & HELPER MODE (/wiki/album-repeat-error?albumId=...)
+  // =========================================================================
+  if (isRepeatErrorWikiPage) {
+    installNcmAntiStallHooks();
+    const repAlbumId = getUrlParam("albumId");
+    if (repAlbumId) {
+      mountRepeatErrorAssistant(repAlbumId);
+    }
+    return;
+  }
+
+  async function fillRepeatErrorFormOnPage(linksRaw, notesText, shield, logFn = () => {}) {
+    const links = [...new Set(
+      (Array.isArray(linksRaw) ? linksRaw : [])
+        .map((x) => {
+          const id = Eng.extractNcmAlbumIdFromInput(x);
+          return id ? Eng.buildDuplicateAlbumUrl(id) : String(x || "").trim();
+        })
+        .filter((u) => /^https:\/\/music\.163\.com\//i.test(u) && u.includes("id="))
+    )];
+    if (!links.length) return { ok: false, reason: "没有有效的冲突专辑链接" };
+
+    const ready = await waitForCondition(() => {
+      const box = getFieldContainerByIdOrLabel("f-link", "冲突专辑页面链接");
+      return !!(box && box.querySelector("input"));
+    }, 10000, 180);
+    if (!ready) return { ok: false, reason: "未检测到冲突专辑输入框" };
+
+    const linkBox = getFieldContainerByIdOrLabel("f-link", "冲突专辑页面链接");
+    if (isFieldContainerLocked(linkBox, "input")) {
+      return { ok: false, reason: "当前专辑的重复专辑报错字段已被锁定" };
+    }
+
+    // Add extra link inputs if reporting more than 1 conflicting album
+    const getLinkInputs = () =>
+      Array.from(linkBox.querySelectorAll("input:not([type='hidden']):not([type='checkbox'])")).filter(isElVisible);
+
+    let addGuard = 0;
+    while (getLinkInputs().length < links.length && addGuard < 15) {
+      addGuard += 1;
+      const addBtn = Array.from(linkBox.querySelectorAll("button")).find(
+        (b) => isElVisible(b) && !b.disabled && /新增冲突专辑/.test(String(b.innerText || ""))
+      );
+      if (!addBtn) break;
+      const prevCount = getLinkInputs().length;
+      addBtn.scrollIntoView({ block: "center" });
+      await sleep(80);
+      addBtn.click();
+      await waitForCondition(() => getLinkInputs().length > prevCount, 2500, 100);
+      await sleep(120);
+    }
+
+    const inputs = getLinkInputs();
+    let filledCount = 0;
+    for (let i = 0; i < links.length && i < inputs.length; i++) {
+      const inp = inputs[i];
+      inp.scrollIntoView({ block: "center" });
+      await sleep(60);
+      inp.focus();
+      setReactInputValue(inp, links[i]);
+      inp.dispatchEvent(new Event("blur", { bubbles: true }));
+      filledCount += 1;
+      logFn(`已填入冲突专辑 ${i + 1}：${links[i]}`);
+      await sleep(120);
+    }
+
+    if (String(notesText || "").trim()) {
+      const noteRes = await fillWikiTextField("", "补充备注", String(notesText).trim());
+      logFn(`补充备注：${noteRes.ok ? "OK" : "已跳过"}`);
+    }
+    await checkAgreementCheckbox();
+    return { ok: filledCount > 0, filledCount, total: links.length };
+  }
+
+  function mountRepeatErrorAssistant(repAlbumId) {
+    const { uiDoc, uiWin } = getUiContext();
+    const tabTitle = createTabTitleController(uiDoc);
+    tabTitle.set(`🔁重复专辑报错 #${repAlbumId}`);
+
+    const hostId = "ncm-sw-repeat-host";
+    const old = uiDoc.getElementById(hostId);
+    if (old) old.remove();
+    const host = uiDoc.createElement("div");
+    host.id = hostId;
+    uiDoc.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: "open" });
+
+    shadow.innerHTML = `
+      <style>
+        :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+        * { box-sizing: border-box; }
+        .hidden { display: none !important; }
+        .rep-shield {
+          position: fixed; inset: 0; z-index: 2147482990;
+          background: rgba(15, 23, 42, 0.08); box-shadow: inset 0 0 0 3px rgba(230, 0, 38, 0.45);
+          cursor: not-allowed; pointer-events: auto; user-select: none;
+        }
+        .rep-shield-pill {
+          position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+          padding: 7px 16px; border-radius: 999px; background: rgba(15, 23, 42, 0.92);
+          color: #f8fafc; font-size: 12.5px; font-weight: 600; pointer-events: none;
+        }
+        .rep-fab {
+          position: fixed; right: 24px; bottom: 72px; z-index: 2147483000;
+          display: inline-flex; align-items: center; gap: 7px; padding: 10px 16px;
+          border-radius: 999px; border: none; background: linear-gradient(135deg, #e60026, #ff3b5c);
+          color: #fff; font-size: 13.5px; font-weight: 700; cursor: pointer; font-family: inherit;
+          box-shadow: 0 8px 24px rgba(230, 0, 38, 0.35);
+        }
+        .rep-fab:hover { transform: translateY(-2px); }
+        .rep-hud {
+          position: fixed; top: 16px; right: 16px; width: 340px; max-width: calc(100vw - 28px);
+          background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+          box-shadow: 0 12px 32px rgba(15, 23, 42, 0.2); z-index: 2147483640; overflow: hidden; color: #0f172a;
+        }
+        .rep-hud-head {
+          display: flex; align-items: center; justify-content: space-between; padding: 9px 12px;
+          background: #0f172a; color: #fff; font-size: 12.5px; font-weight: 700;
+        }
+        .rep-hud-head.ok { background: #15803d; }
+        .rep-hud-head.warn { background: #b45309; }
+        .rep-hud-head.err { background: #b91c1c; }
+        .rep-hud-body { padding: 10px 12px; font-size: 12px; line-height: 1.5; }
+        .rep-modal {
+          position: fixed; inset: 0; z-index: 2147483120; background: rgba(15, 23, 42, 0.58);
+          display: flex; align-items: center; justify-content: center; padding: 24px;
+        }
+        .rep-card {
+          background: #fff; border-radius: 12px; width: 100%; max-width: 680px; max-height: 85vh;
+          overflow-y: auto; padding: 18px 20px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.35);
+        }
+        .rep-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+        .rep-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0; max-height: 360px; overflow-y: auto; }
+        .rep-item {
+          display: flex; align-items: flex-start; gap: 10px; padding: 9px 11px;
+          border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc;
+        }
+        .rep-item.high { border-color: #fbbf24; background: #fffbeb; }
+        .rep-item img { width: 46px; height: 46px; border-radius: 6px; object-fit: cover; background: #e2e8f0; flex-shrink: 0; }
+        .rep-pill { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #e2e8f0; color: #334155; }
+        .rep-pill.amber { background: #fef3c7; color: #92400e; }
+        .rep-pill.green { background: #dcfce7; color: #166534; }
+        .rep-pill.blue { background: #dbeafe; color: #1d4ed8; }
+        .rep-pill.purple { background: #f3e8ff; color: #6b21a8; }
+        .rep-btn {
+          border: none; border-radius: 7px; padding: 7px 14px; font-size: 12.5px; font-weight: 600;
+          cursor: pointer; font-family: inherit;
+        }
+        .rep-btn-primary { background: #e60026; color: #fff; }
+        .rep-btn-primary:hover { background: #c40020; }
+        .rep-btn-sec { background: #fff; color: #334155; border: 1px solid #cbd5e1; }
+        textarea, input[type="text"] {
+          width: 100%; border: 1px solid #cbd5e1; border-radius: 7px; padding: 7px 10px;
+          font-size: 12.5px; font-family: inherit; outline: none;
+        }
+        textarea:focus, input[type="text"]:focus { border-color: #e60026; }
+      </style>
+      <div id="repShield" class="rep-shield hidden">
+        <div class="rep-shield-pill">🔒 正在自动填入重复专辑报错表单，请勿操作鼠标和键盘</div>
+      </div>
+      <button type="button" class="rep-fab" id="btnRepDetectFab">🔁 自动检测重复专辑并填表</button>
+      <div class="rep-hud hidden" id="repHud">
+        <div class="rep-hud-head" id="repHudHead">
+          <span id="repHudTitle">⏳ 重复专辑报错自动填表</span>
+          <button type="button" class="rep-btn rep-btn-sec" id="btnCloseRepHud" style="padding:2px 8px;font-size:11px;">关闭</button>
+        </div>
+        <div class="rep-hud-body" id="repHudBody">准备中...</div>
+      </div>
+      <div class="rep-modal hidden" id="repModal">
+        <div class="rep-card">
+          <div class="rep-row" style="margin-bottom:8px;">
+            <strong style="font-size:16px;">🔁 自动检测网易云重复专辑</strong>
+            <button type="button" class="rep-btn rep-btn-sec" id="btnCloseRepModal" style="padding:4px 10px;">关闭</button>
+          </div>
+          <div id="repModalStatus" style="font-size:12.5px;color:#475569;">正在检索站内疑似重复专辑...</div>
+          <div id="repModalList" class="rep-list"></div>
+          <div style="margin-top:8px;">
+            <label style="display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:4px;">补充备注（可选）</label>
+            <textarea id="repModalNotes" rows="2">站内存在重复专辑，请核实合并</textarea>
+          </div>
+          <div class="rep-row" style="margin-top:12px;">
+            <button type="button" class="rep-btn rep-btn-sec" id="btnRepRescan">🔄 重新检测</button>
+            <button type="button" class="rep-btn rep-btn-primary" id="btnRepFillNow" disabled>📝 自动填入当前报重表单</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const r$ = (id) => shadow.getElementById(id);
+    const shield = createInputShield(uiDoc, uiWin, () => r$("repShield"));
+    let submittedDone = false;
+    let submitTimer = null;
+
+    const watchSubmit = () => {
+      if (submitTimer) clearInterval(submitTimer);
+      submitTimer = setInterval(() => {
+        if (submittedDone) { clearInterval(submitTimer); return; }
+        if (isSubmitSuccessModalVisible()) {
+          submittedDone = true;
+          clearInterval(submitTimer);
+          tabTitle.set(`✅已提交 重复专辑报错 #${repAlbumId}`);
+          r$("repHud").classList.remove("hidden");
+          r$("repHudHead").className = "rep-hud-head ok";
+          r$("repHudTitle").textContent = "✅ 重复专辑报错已提交";
+          r$("repHudBody").textContent = "已提交审核！现在可安全关闭此标签页。";
+        }
+      }, 450);
+    };
+
+    const runFill = async (links, notes) => {
+      r$("repHud").classList.remove("hidden");
+      r$("repHudHead").className = "rep-hud-head";
+      r$("repHudTitle").textContent = "⚙️ 正在自动填表...";
+      r$("repHudBody").textContent = `准备填入 ${links.length} 条冲突专辑链接...`;
+      tabTitle.set(`⚙️填报重 #${repAlbumId}`);
+      shield.setActive(true);
+      const logs = [];
+      try {
+        const res = await fillRepeatErrorFormOnPage(links, notes, shield, (m) => {
+          logs.push(m);
+          r$("repHudBody").textContent = logs.join("\n");
+        });
+        shield.setActive(false);
+        if (res.ok) {
+          scrollToSubmitReviewButton(null, uiWin, uiDoc);
+          setTimeout(() => scrollToSubmitReviewButton(null, uiWin, uiDoc), 420);
+          tabTitle.set(`🟡待提交 重复专辑报错 #${repAlbumId}`);
+          r$("repHudHead").className = "rep-hud-head warn";
+          r$("repHudTitle").textContent = `🟡 报重表单已填好 (${res.filledCount} 条)`;
+          r$("repHudBody").textContent = `已自动填入 ${res.filledCount} 条冲突专辑链接并定位到「提交审核」按钮前，请核对后手动提交。`;
+          playDoneBeep();
+          watchSubmit();
+        } else {
+          tabTitle.set(`❌报重异常 #${repAlbumId}`);
+          r$("repHudHead").className = "rep-hud-head err";
+          r$("repHudTitle").textContent = "❌ 自动填表未完成";
+          r$("repHudBody").textContent = res.reason || "请检查页面状态后手动填写";
+        }
+      } catch (e) {
+        shield.setActive(false);
+        tabTitle.set(`❌报重异常 #${repAlbumId}`);
+        r$("repHudHead").className = "rep-hud-head err";
+        r$("repHudTitle").textContent = "❌ 填表出错";
+        r$("repHudBody").textContent = (e && e.message) || "执行异常";
+      }
+    };
+
+    // Standalone scan on /wiki/album-repeat-error page
+    let detectedDups = [];
+    const runStandaloneScan = async () => {
+      r$("repModal").classList.remove("hidden");
+      r$("repModalStatus").textContent = "正在读取当前专辑并全库检索疑似重复专辑...";
+      r$("repModalList").innerHTML = "";
+      r$("btnRepFillNow").disabled = true;
+      try {
+        const resp = await fetch(`/api/v1/album/${encodeURIComponent(repAlbumId)}`, { credentials: "same-origin" });
+        const data = await resp.json();
+        if (!data || data.code !== 200) throw new Error("未能读取当前专辑信息");
+        const curAlbum = Eng.normalizeNcmAlbumResponse(data);
+        const res = await Eng.detectDuplicateNcmAlbums(curAlbum, { requestFn: gmRequest });
+        detectedDups = res.duplicates || [];
+        if (!detectedDups.length) {
+          r$("repModalStatus").textContent = `已扫描 ${res.scannedCount} 张候选专辑，暂未发现明显重复专辑。`;
+          return;
+        }
+        r$("repModalStatus").textContent = `已检测到 ${detectedDups.length} 张疑似重复专辑（已默认勾选高置信度项），请勾选确认后自动填入：`;
+        r$("repModalList").innerHTML = detectedDups
+          .map((d, i) => `
+            <label class="rep-item${d.confidence === "high" ? " high" : ""}" style="cursor:pointer;">
+              <input type="checkbox" class="rep-dup-chk" data-idx="${i}" ${d.confidence === "high" ? "checked" : ""} style="margin-top:4px;accent-color:#e60026;" />
+              ${d.picUrl ? `<img src="${escapeHtml(d.picUrl)}?param=90y90" referrerpolicy="no-referrer" alt="" />` : ""}
+              <div style="flex:1;min-width:0;">
+                <div style="font-weight:700;font-size:13px;">
+                  <a href="${escapeHtml(d.url)}" target="_blank" rel="noopener" style="color:#0f172a;text-decoration:none;">${escapeHtml(d.name)}</a>
+                  <span style="font-size:11px;color:#64748b;font-weight:400;">#${escapeHtml(d.albumId)}</span>
+                </div>
+                <div style="font-size:12px;color:#475569;margin-top:2px;">${escapeHtml(d.artistText || "-")} · ${escapeHtml(d.publishTime || "日期未知")} · ${d.trackCount} 首</div>
+                <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">
+                  <span class="rep-pill ${d.confidence === "high" ? "amber" : ""}">${d.confidence === "high" ? "高度疑似重复" : "可能重复"}</span>
+                  <span class="rep-pill ${d.isOfficial ? "blue" : "purple"}">${escapeHtml(d.sourceLabel)}</span>
+                  <span class="rep-pill ${d.losslessCount > 0 ? "green" : ""}">无损 ${d.losslessCount}/${d.trackCount}</span>
+                  ${d.reasons.map((rs) => `<span class="rep-pill">${escapeHtml(rs)}</span>`).join("")}
+                </div>
+              </div>
+            </label>
+          `)
+          .join("");
+        const syncBtn = () => {
+          const cnt = r$("repModalList").querySelectorAll(".rep-dup-chk:checked").length;
+          r$("btnRepFillNow").disabled = cnt === 0;
+          r$("btnRepFillNow").textContent = `📝 自动填入当前报重表单 (${cnt} 张)`;
+        };
+        r$("repModalList").querySelectorAll(".rep-dup-chk").forEach((cb) => cb.addEventListener("change", syncBtn));
+        syncBtn();
+      } catch (e) {
+        r$("repModalStatus").textContent = `检测失败：${(e && e.message) || "网络异常"}`;
+      }
+    };
+
+    r$("btnRepDetectFab").addEventListener("click", runStandaloneScan);
+    r$("btnRepRescan").addEventListener("click", runStandaloneScan);
+    r$("btnCloseRepModal").addEventListener("click", () => r$("repModal").classList.add("hidden"));
+    r$("btnCloseRepHud").addEventListener("click", () => r$("repHud").classList.add("hidden"));
+    r$("btnRepFillNow").addEventListener("click", () => {
+      const links = Array.from(r$("repModalList").querySelectorAll(".rep-dup-chk:checked"))
+        .map((cb) => detectedDups[Number(cb.dataset.idx)])
+        .filter(Boolean)
+        .map((d) => d.url);
+      if (!links.length) return;
+      const notes = String(r$("repModalNotes").value || "").trim();
+      r$("repModal").classList.add("hidden");
+      runFill(links, notes);
+    });
+
+    // Check if opened from Source Switcher workbench with a pending repeat-error job!
+    const pendingJob = loadRepeatErrorJob(repAlbumId);
+    if (pendingJob && pendingJob.links && pendingJob.links.length) {
+      clearRepeatErrorJob(repAlbumId);
+      setTimeout(() => runFill(pendingJob.links, pendingJob.notes || ""), 350);
+    }
+
+    const cleanup = () => {
+      shield.setActive(false);
+      tabTitle.destroy();
+      if (submitTimer) clearInterval(submitTimer);
+      try { host.remove(); } catch (_) {}
+    };
+    window.addEventListener("pagehide", cleanup);
+    window.addEventListener("beforeunload", cleanup);
   }
 
   // =========================================================================
@@ -2937,6 +3596,87 @@
       margin-top: 8px; padding: 8px 10px; border-radius: 7px;
       background: #f8fafc; border: 1px solid #e2e8f0; font-size: 13px; color: #0f172a;
     }
+
+    /* Drag Reorder & Hover Disc Split (Aligned with Upload Helper) */
+    .song-table-wrap { position: relative; }
+    .drag-handle-cell { text-align: center; width: 28px; padding: 6px 2px !important; }
+    .drag-handle {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 22px; height: 26px; border-radius: 5px; color: #94a3b8;
+      font-size: 13px; letter-spacing: -1px; cursor: grab; user-select: none;
+    }
+    .drag-handle:hover { background: #e2e8f0; color: #334155; }
+    .song-tbl tr.dragging { opacity: 0.42; background: #eff6ff !important; }
+    .song-tbl tr.drag-over-top td { box-shadow: inset 0 2.5px 0 0 #2563eb; }
+    .song-tbl tr.drag-over-bottom td { box-shadow: inset 0 -2.5px 0 0 #2563eb; }
+    .song-tbl tr.disc-boundary-row td { border-top: 2px solid #93c5fd !important; }
+    .disc-num-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 22px; height: 20px; padding: 0 5px; border-radius: 5px;
+      font-size: 11px; font-weight: 700;
+    }
+    .disc-c-0 { background: #dbeafe; color: #1d4ed8; }
+    .disc-c-1 { background: #dcfce7; color: #15803d; }
+    .disc-c-2 { background: #fef3c7; color: #b45309; }
+    .disc-c-3 { background: #f3e8ff; color: #7e22ce; }
+    .track-split-overlay {
+      position: absolute; left: 0; right: 0; height: 0; z-index: 12; pointer-events: none;
+    }
+    .track-split-line {
+      position: absolute; left: 0; right: 0; top: -1px; height: 2px;
+      background: #3b82f6; box-shadow: 0 0 0 1px rgba(59, 130, 246, 0.25);
+    }
+    .track-split-pill {
+      position: absolute; left: 108px; top: -12px; pointer-events: auto;
+      border: 1px solid #2563eb; background: #eff6ff; color: #1d4ed8;
+      border-radius: 999px; padding: 2px 10px; font-size: 11px; font-weight: 700;
+      cursor: pointer; font-family: inherit; box-shadow: 0 3px 10px rgba(37, 99, 235, 0.22);
+    }
+    .track-split-pill:hover { background: #2563eb; color: #fff; }
+    .track-split-pill.is-merge { border-color: #d97706; background: #fffbeb; color: #b45309; }
+    .track-split-pill.is-merge:hover { background: #d97706; color: #fff; }
+    .tracks-split-tip {
+      font-size: 11.5px; color: #64748b; margin-top: 6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+
+    /* Song Row Inline Comparison Tags (Ref Title / Embedded Title / Artist Diffs) */
+    .song-cmp-meta {
+      display: flex; flex-direction: column; gap: 3px; margin-top: 4px;
+    }
+    .song-cmp-tag {
+      display: inline-flex; align-items: baseline; gap: 3px; max-width: 100%;
+      padding: 1px 6px; border-radius: 4px; font-size: 11px; line-height: 1.4;
+      word-break: break-word;
+    }
+    .song-cmp-tag.orig { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+    .song-cmp-tag.same { background: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; }
+    .song-cmp-tag.diff { background: #fef9c3; color: #854d0e; border: 1px solid #fde047; font-weight: 600; }
+    .song-cmp-lbl { font-weight: 700; flex-shrink: 0; }
+
+    /* Duplicate Album Alert Banner & Modal */
+    .dup-alert-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 18px; background: #fff7ed; border-bottom: 1px solid #fed7aa;
+      color: #9a3412; font-size: 12.5px; font-weight: 600; flex-shrink: 0;
+    }
+    .dup-cur-box {
+      padding: 10px 12px; border-radius: 8px; background: #f0f9ff; border: 1px solid #bae6fd;
+      font-size: 12.5px; color: #0c4a6e; margin-bottom: 10px;
+    }
+    .dup-list { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow-y: auto; margin: 10px 0; }
+    .dup-item {
+      display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px;
+      border: 1px solid #e2e8f0; border-radius: 9px; background: #f8fafc; cursor: pointer;
+    }
+    .dup-item:hover { border-color: #93c5fd; }
+    .dup-item.high { border-color: #fbbf24; background: #fffbeb; }
+    .dup-item img { width: 48px; height: 48px; border-radius: 6px; object-fit: cover; background: #e2e8f0; flex-shrink: 0; }
+    .dup-item-body { flex: 1; min-width: 0; }
+    .dup-manual-bar {
+      display: flex; gap: 8px; align-items: center; margin-top: 8px;
+    }
+    .dup-manual-bar input { flex: 1; }
   `;
 
   function mountAlbumCoordinator() {
@@ -2985,6 +3725,7 @@
                 <span class="album-chip" id="swAlbumChip">正在读取当前专辑...</span>
               </div>
               <div class="topbar-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnOpenDupModal" title="自动检测网易云是否存在重复专辑并一键自动填写报重表">🔁 重复专辑报重</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btnReloadAlbum">🔄 重新读取当前页</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btnOpenSettings">⚙️ 设置与记忆库</button>
               </div>
@@ -2995,6 +3736,13 @@
                 <button type="button" class="btn btn-success btn-xs hidden" id="btnBannerRefreshPage">🔄 刷新当前页面</button>
                 <button type="button" class="btn btn-primary btn-xs" id="btnBannerUpdateNow">⬆️ 立即更新</button>
                 <button type="button" class="btn btn-secondary btn-xs" id="btnBannerDismissUpdate">收起</button>
+              </div>
+            </div>
+            <div id="dupAlertBanner" class="dup-alert-banner hidden">
+              <span id="dupAlertBannerText">⚠️ 检测到站内疑似重复专辑</span>
+              <div class="row" style="gap:6px;">
+                <button type="button" class="btn btn-primary btn-xs" id="btnBannerOpenDupModal">🔁 查看重复专辑并报重填表</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="btnBannerDismissDup">忽略提示</button>
               </div>
             </div>
 
@@ -3158,37 +3906,19 @@
                     </div>
                     <textarea id="edAlbumDesc" rows="3" placeholder="留空表示不修改"></textarea>
                   </div>
-
-                  <div class="divider"></div>
-                  <div class="tpl-box" id="albumRevisionBox">
-                    <div class="row" style="justify-content:space-between;">
-                      <strong style="font-size:12.5px;color:#0f172a;">专辑页修订说明（仅用于当前专辑页填表）</strong>
-                      <div class="row" style="gap:6px;">
-                        <span class="sub-hint" id="albumTplTargetHint"></span>
-                        <button type="button" class="btn btn-ghost btn-xs" id="btnSyncAlbumTplAuto">↺ 按专辑改动自动生成</button>
-                      </div>
-                    </div>
-                    <div class="tpl-toggles" id="albumTplToggles"></div>
-                    <div class="tpl-items-bar hidden" id="albumTplItemsBar"></div>
-                    <div class="grid-2">
-                      <div class="field">
-                        <div class="label-row"><label for="edAlbumSource">专辑资料来源</label></div>
-                        <textarea id="edAlbumSource" rows="2" placeholder="自动引用默认参考链接；若设置写入资料来源后方，模板将追加在此处"></textarea>
-                      </div>
-                      <div class="field">
-                        <div class="label-row"><label for="edAlbumNotes">专辑补充备注</label></div>
-                        <textarea id="edAlbumNotes" rows="2" placeholder="供审核员查看的专辑修改说明"></textarea>
-                      </div>
-                    </div>
-                  </div>
                 </div>
               </section>
 
-              <!-- Section 3: Compact Song List + Level-1/Level-2 Expand + 3-Way Comparison + Per-Track Revision -->
+              <!-- Section 3: Compact Song List + Drag Reorder / Disc Split + Level-1/Level-2 Expand + 3-Way Comparison -->
               <section class="card">
                 <div class="card-header">
-                  <h2>③ 单曲列表与逐首独立更正 <span class="pill red" id="songQueueCountPill">待执行 0 首</span></h2>
+                  <div class="row" style="gap:8px;">
+                    <h2>③ 单曲列表与逐首独立更正 <span class="pill red" id="songQueueCountPill">待执行 0 首</span></h2>
+                    <span class="pill blue hidden" id="trackOrderChangedPill">曲序/分碟已改</span>
+                  </div>
                   <div class="row">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnAlignOrderFromRef" title="按当前选中的参考资料自动调整单曲顺序与分碟（填入专辑页时生效）">💿 按参考源对齐曲序/分碟</button>
+                    <button type="button" class="btn btn-ghost btn-xs hidden" id="btnResetTrackOrder">↩ 还原原曲序/分碟</button>
                     <button type="button" class="btn btn-secondary btn-xs" id="btnExpandAllSongs">全部展开</button>
                     <button type="button" class="btn btn-secondary btn-xs" id="btnCollapseAllSongs">全部收起</button>
                     <button type="button" class="btn btn-secondary btn-xs" id="btnSelNeedUpgrade">仅勾无音源/非无损</button>
@@ -3216,22 +3946,28 @@
                   <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshAllTrackTpls">✨ 按各单曲改动重生成全部单曲说明</button>
                 </div>
 
-                <div class="song-table-wrap">
+                <div class="song-table-wrap" id="songTableWrap">
+                  <div id="trackSplitOverlay" class="track-split-overlay hidden" data-split-idx="">
+                    <div class="track-split-line"></div>
+                    <button type="button" id="btnTrackSplitToggle" class="track-split-pill">✂ 在此分碟</button>
+                  </div>
                   <table class="song-tbl">
                     <colgroup>
-                      <col style="width:36px;" />
-                      <col style="width:78px;" />
-                      <col style="width:24%;" />
-                      <col style="width:20%;" />
-                      <col style="width:142px;" />
+                      <col style="width:28px;" />
+                      <col style="width:34px;" />
+                      <col style="width:82px;" />
+                      <col style="width:25%;" />
                       <col style="width:19%;" />
-                      <col style="width:132px;" />
+                      <col style="width:136px;" />
+                      <col style="width:19%;" />
+                      <col style="width:110px;" />
                     </colgroup>
                     <thead>
                       <tr>
+                        <th style="text-align:center;" title="拖动调整曲序"></th>
                         <th style="text-align:center;">选</th>
-                        <th>曲序</th>
-                        <th>单曲名</th>
+                        <th title="拖动左侧 ⋮⋮ 调整曲序；鼠标悬停在两行之间横线可分碟/取消分碟">碟 / 曲序</th>
+                        <th>单曲名（含参考 / 内嵌对比）</th>
                         <th>单曲艺人</th>
                         <th>音质 / 状态</th>
                         <th>时长与音频配对</th>
@@ -3239,9 +3975,12 @@
                       </tr>
                     </thead>
                     <tbody id="songTableBody">
-                      <tr><td colspan="7" style="text-align:center;color:#64748b;padding:24px;">正在加载专辑曲目列表...</td></tr>
+                      <tr><td colspan="8" style="text-align:center;color:#64748b;padding:24px;">正在加载专辑曲目列表...</td></tr>
                     </tbody>
                   </table>
+                </div>
+                <div class="tracks-split-tip">
+                  <span>💡 提示：拖动每行左侧 <strong>⋮⋮</strong> 可调整曲序，将鼠标移至两首曲目之间的横线上可点击「✂ 在此分碟 / 取消分碟」（点击⑥中「填入当前专辑页修改」时自动同步到网易云）</span>
                 </div>
               </section>
 
@@ -3305,19 +4044,41 @@
                 </div>
               </section>
 
-              <!-- Section 6: Global Reference Links Pool & Safe Parallel Batch Console -->
+              <!-- Section 6: Global Reference Link, Album Revision Templates & Safe Parallel Batch Console -->
               <section class="card">
                 <div class="card-header">
-                  <h2>⑥ 默认资料来源池与并行自动执行控制台</h2>
+                  <h2>⑥ 修订说明模板与并行自动执行控制台</h2>
                   <button type="button" class="btn btn-secondary btn-xs" id="btnOpenTemplateSettings">📝 编辑修订模板</button>
                 </div>
 
                 <div class="field" style="margin-bottom:12px;">
                   <div class="label-row">
-                    <label for="edGlobalSourceLinks">默认参考资料链接池（自动继承到专辑及各首单曲，每首单曲展开后也可独立改写与拼贴模板）</label>
+                    <label for="edGlobalSourceLinks">默认参考资料链接（选用①中某参考源时自动设为该源单条链接，自动继承到下方专辑及各首单曲）</label>
                     <button type="button" class="btn btn-ghost btn-xs" id="btnPropagateGlobalLinks">同步到全部未自定义单曲</button>
                   </div>
-                  <textarea id="edGlobalSourceLinks" rows="2" placeholder="在 ① 中点击「添加至参考资料」或「全选用」后会自动填入此处（每行一条链接）"></textarea>
+                  <textarea id="edGlobalSourceLinks" rows="2" placeholder="在 ① 中点击「全选用」或「设为来源」后将自动填入对应参考链接"></textarea>
+                </div>
+
+                <div class="tpl-box" id="albumRevisionBox" style="margin-bottom:12px;">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong style="font-size:12.5px;color:#0f172a;">📝 专辑页修订说明（仅用于当前专辑页填表；各单曲展开后独立编辑）</strong>
+                    <div class="row" style="gap:6px;">
+                      <span class="sub-hint" id="albumTplTargetHint"></span>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btnSyncAlbumTplAuto">↺ 按专辑改动自动生成</button>
+                    </div>
+                  </div>
+                  <div class="tpl-toggles" id="albumTplToggles"></div>
+                  <div class="tpl-items-bar hidden" id="albumTplItemsBar"></div>
+                  <div class="grid-2">
+                    <div class="field">
+                      <div class="label-row"><label for="edAlbumSource">专辑资料来源</label></div>
+                      <textarea id="edAlbumSource" rows="2" placeholder="自动引用默认参考链接；若设置写入资料来源后方，模板将追加在此处"></textarea>
+                    </div>
+                    <div class="field">
+                      <div class="label-row"><label for="edAlbumNotes">专辑补充备注</label></div>
+                      <textarea id="edAlbumNotes" rows="2" placeholder="供审核员查看的专辑修改说明"></textarea>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="exec-safe-banner">
@@ -3430,11 +4191,42 @@
               提示：单曲换源仅能替换网易云专辑中已存在的曲目；若多出的音频是网易云缺失的 Bonus Track，可选择「忽略此多余文件」或在网易云专辑页单独报错补充。
             </div>
             <div class="row" style="margin-top:14px;justify-content:space-between;">
-              <button type="button" class="btn btn-secondary btn-sm" id="btnIgnoreAllExtraAudio">🚫 忽略全部多余文件</button>
+              <div class="row" style="gap:6px;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btnIgnoreAllExtraAudio">🚫 忽略全部多余文件</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btnRematchExtraAudio">⚡ 重新智能自动配对</button>
+              </div>
               <div class="row">
                 <button type="button" class="btn btn-secondary btn-sm" id="btnKeepAllExtraAudio">保留在候选池中（稍后处理）</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btnApplyExtraAudioModal">✅ 应用所选配对 / 忽略设置</button>
               </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Duplicate Album Auto-Detection & Repeat-Error Autofill Modal -->
+      <div class="modal hidden" id="dupAlbumModal">
+        <div class="modal-shell" style="max-width:740px;">
+          <button type="button" class="modal-close-outer" id="closeDupAlbumModal">✕</button>
+          <div class="modal-content">
+            <div class="modal-header">
+              <h3>🔁 重复专辑自动检测与报重填表</h3>
+              <button type="button" class="btn btn-secondary btn-xs" id="btnDupRescan">🔄 重新全库检测</button>
+            </div>
+            <div id="dupCurAlbumBox" class="dup-cur-box">正在读取当前专辑...</div>
+            <div id="dupModalStatus" class="sub-hint">准备检测网易云站内是否存在其他重复专辑...</div>
+            <div id="dupAlbumList" class="dup-list"></div>
+            <div class="dup-manual-bar">
+              <input type="text" id="dupManualLinkInput" placeholder="（可选）手动添加其他冲突专辑链接或纯数字专辑 ID，如 https://music.163.com/#/album?id=..." />
+              <button type="button" class="btn btn-secondary btn-sm" id="btnDupAddManual" style="height:36px;">＋ 添加冲突专辑</button>
+            </div>
+            <div class="field" style="margin-top:10px;">
+              <div class="label-row"><label for="dupModalNotes">报重补充备注（供审核员查看，可留空）</label></div>
+              <textarea id="dupModalNotes" rows="2">站内存在重复专辑，请核实合并</textarea>
+            </div>
+            <div class="row" style="margin-top:14px;justify-content:space-between;">
+              <span class="sub-hint">点击后将打开「重复专辑报错」页并自动填入所选冲突链接与备注，停在「提交审核」前供确认</span>
+              <button type="button" class="btn btn-primary" id="btnDupLaunchRepeatError" disabled>🚀 前往重复专辑报错并自动填表 (0 张)</button>
             </div>
           </div>
         </div>
@@ -3532,12 +4324,20 @@
                   </select>
                 </div>
                 <div class="field">
-                  <label for="setTplReplaceAudio">换源模板</label>
+                  <label for="setTplReplaceAudio">换源模板（单曲）</label>
                   <input type="text" id="setTplReplaceAudio" placeholder="例如：更换为无损音质" />
                 </div>
                 <div class="field">
-                  <label for="setTplLinkArtist">艺人关联模板</label>
+                  <label for="setTplLinkArtist">艺人关联模板（专辑/单曲）</label>
                   <input type="text" id="setTplLinkArtist" placeholder="例如：正确关联艺人" />
+                </div>
+                <div class="field">
+                  <label for="setTplReplaceCover">封面模板（专辑）</label>
+                  <input type="text" id="setTplReplaceCover" placeholder="例如：更换为高清封面" />
+                </div>
+                <div class="field">
+                  <label for="setTplFixTrackOrder">曲序模板（专辑）</label>
+                  <input type="text" id="setTplFixTrackOrder" placeholder="例如：更正为正确曲序" />
                 </div>
                 <div class="field field-span-all">
                   <label for="setTplCorrectInfo">更正信息模板（使用 {items} 自动拼贴多个更正条目，用「、」连接）</label>
@@ -3589,6 +4389,7 @@
       artistCache: loadArtistCache(),
       defaultAudioDirHandle: null,
       origAlbum: null,
+      albumLoadPromise: null,
       lockedMap: {},
       albumDraft: {
         replaceCover: false,
@@ -3606,8 +4407,10 @@
       origAlbumTitleForFmt: null,
       formatSourceAlbumTitle: null,
       fmtDone: { album: false, tracks: false, unlinked: false, all: false },
+      origSongs: [],
       songs: [],
       songDrafts: new Map(),
+      draggingSongIdx: -1,
       localFiles: [],
       localFileMap: new Map(),
       ignoredExtraFileIds: new Set(),
@@ -3622,12 +4425,16 @@
       globalSourceLinks: "",
       albumRev: {
         autoSync: true,
-        tpl: { replaceAudio: false, linkArtist: false, correctInfo: false, correctItems: [] },
+        tpl: { replaceAudio: false, replaceCover: false, fixTrackOrder: false, linkArtist: false, correctInfo: false, correctItems: [] },
         customSource: false,
         customNotes: "",
         sourceText: "",
         notesText: "",
       },
+      dupScanResult: null,
+      dupScanning: false,
+      dupManualLinks: [],
+      dupBannerDismissed: false,
       artistPickerTarget: null,
       langPickerTarget: null,
       langPickerDraft: [],
@@ -3789,6 +4596,9 @@
         return single ? [String(single.innerText || "").trim()].filter(Boolean) : [];
       };
 
+      const songsBox = getWikiSongsContainer();
+      const hasSortIcon = !!(songsBox && songsBox.querySelector("tbody .anticon"));
+      const hasAddDiscBtn = !!(songsBox && findWikiSongControlButton(songsBox, /添加光盘/));
       const lockedMap = {
         img: isFieldContainerLocked(getFieldContainerByIdOrLabel("f-img", "专辑图片"), "img"),
         albumName: isFieldContainerLocked(getFieldContainerByIdOrLabel("f-albumName", "专辑名"), "input"),
@@ -3800,6 +4610,9 @@
         publishTime: isFieldContainerLocked(getFieldContainerByIdOrLabel("f-publishTime", "发行时间"), "date"),
         songTags: isFieldContainerLocked(getFieldContainerByIdOrLabel("f-genre", "曲风"), "select"),
         production: isFieldContainerLocked(getFieldContainerByIdOrLabel("f-production", "专辑介绍"), "input"),
+        sort: !!(songsBox && !hasSortIcon),
+        addDisc: !!(songsBox && !hasAddDiscBtn),
+        adjustDisc: false,
       };
 
       return {
@@ -3816,122 +4629,140 @@
     }
 
     async function loadCurrentAlbumData() {
-      $("swAlbumChip").textContent = `正在读取专辑 #${albumId}...`;
-      await waitForCondition(() => {
-        const box = getFieldContainerByIdOrLabel("f-albumName", "专辑名");
-        const inp = box && box.querySelector("input");
-        return inp && String(inp.value || "").trim().length > 0;
-      }, 6000, 180);
+      const task = (async () => {
+        $("swAlbumChip").textContent = `正在读取专辑 #${albumId}...`;
+        await waitForCondition(() => {
+          const box = getFieldContainerByIdOrLabel("f-albumName", "专辑名");
+          const inp = box && box.querySelector("input");
+          return inp && String(inp.value || "").trim().length > 0;
+        }, 6000, 180);
 
-      let apiAlbum = null;
-      try {
-        const resp = await fetch(`/api/v1/album/${encodeURIComponent(albumId)}`, { credentials: "same-origin" });
-        const data = await resp.json();
-        if (data && data.code === 200) apiAlbum = Eng.normalizeNcmAlbumResponse(data);
-      } catch (_) {}
+        let apiAlbum = null;
+        try {
+          const resp = await fetch(`/api/v1/album/${encodeURIComponent(albumId)}`, { credentials: "same-origin" });
+          const data = await resp.json();
+          if (data && data.code === 200) apiAlbum = Eng.normalizeNcmAlbumResponse(data);
+        } catch (_) {}
 
-      const domSnap = readLiveAlbumDomSnapshot();
-      state.lockedMap = domSnap.lockedMap;
+        const domSnap = readLiveAlbumDomSnapshot();
+        state.lockedMap = domSnap.lockedMap;
 
-      const merged = {
-        albumId,
-        name: domSnap.name || (apiAlbum && apiAlbum.name) || "",
-        subTitle: domSnap.subTitle || (apiAlbum && apiAlbum.subTitle) || "",
-        type: domSnap.type || (apiAlbum && apiAlbum.type) || "专辑",
-        transName: domSnap.transName || (apiAlbum && apiAlbum.transName) || "",
-        company: domSnap.company || (apiAlbum && apiAlbum.company) || "",
-        publishTime: domSnap.publishTime || (apiAlbum && apiAlbum.publishTime) || "",
-        genres: (domSnap.genres || []).filter((g) => Eng.NCM_GENRES.includes(g)).slice(0, Eng.MAX_NCM_GENRES),
-        description: domSnap.description || (apiAlbum && apiAlbum.description) || "",
-        picUrl: (apiAlbum && apiAlbum.picUrl) || "",
-        artists: (apiAlbum && apiAlbum.artists) || [],
-        songs: (apiAlbum && apiAlbum.songs) || [],
-      };
+        const normSongs = Eng.normalizeContiguousDiscs((apiAlbum && apiAlbum.songs) || []);
+        const merged = {
+          albumId,
+          name: domSnap.name || (apiAlbum && apiAlbum.name) || "",
+          subTitle: domSnap.subTitle || (apiAlbum && apiAlbum.subTitle) || "",
+          type: domSnap.type || (apiAlbum && apiAlbum.type) || "专辑",
+          transName: domSnap.transName || (apiAlbum && apiAlbum.transName) || "",
+          company: domSnap.company || (apiAlbum && apiAlbum.company) || "",
+          publishTime: domSnap.publishTime || (apiAlbum && apiAlbum.publishTime) || "",
+          genres: (domSnap.genres || []).filter((g) => Eng.NCM_GENRES.includes(g)).slice(0, Eng.MAX_NCM_GENRES),
+          description: domSnap.description || (apiAlbum && apiAlbum.description) || "",
+          picUrl: (apiAlbum && apiAlbum.picUrl) || "",
+          artists: (apiAlbum && apiAlbum.artists) || [],
+          songs: normSongs,
+        };
 
-      state.origAlbum = merged;
-      state.songs = merged.songs;
-      state.origAlbumTitleForFmt = null;
-      state.formatSourceAlbumTitle = null;
-      state.fmtDone = { album: false, tracks: false, unlinked: false, all: false };
+        state.origAlbum = merged;
+        state.origSongs = normSongs.map((s) => ({ ...s }));
+        state.songs = normSongs.map((s) => ({ ...s }));
+        state.origAlbumTitleForFmt = null;
+        state.formatSourceAlbumTitle = null;
+        state.fmtDone = { album: false, tracks: false, unlinked: false, all: false };
 
-      state.albumDraft = {
-        replaceCover: false,
-        coverFile: null,
-        name: merged.name,
-        subTitle: merged.subTitle,
-        type: merged.type,
-        transName: merged.transName,
-        company: merged.company,
-        publishTime: merged.publishTime,
-        description: merged.description,
-        artists: merged.artists.map((a) => ({ ...a })),
-        genres: merged.genres.slice(),
-      };
+        state.albumDraft = {
+          replaceCover: false,
+          coverFile: null,
+          name: merged.name,
+          subTitle: merged.subTitle,
+          type: merged.type,
+          transName: merged.transName,
+          company: merged.company,
+          publishTime: merged.publishTime,
+          description: merged.description,
+          artists: merged.artists.map((a) => ({ ...a })),
+          genres: merged.genres.slice(),
+        };
 
-      state.songDrafts.clear();
-      const defaultErr = state.settings.defaultAudioErrorType || 2;
-      for (const s of state.songs) {
-        state.songDrafts.set(s.songId, {
-          checked: false,
-          replaceAudio: false,
-          localFileId: "",
-          matchInfo: null,
-          audioErrorType: s.status && !s.status.playable ? 1 : defaultErr,
-          name: s.name,
-          _orig_title: null,
-          _format_source_title: null,
-          subTitle: s.subTitle || "",
-          transName: s.transName || "",
-          publishTime: "",
-          languages: [],
-          originalCover: 0,
-          artists: s.artists.map((a) => ({ ...a })),
-          lyricArtists: [],
-          composeArtists: [],
-          arrangeArtists: [],
-          expanded: false,
-          expandedMore: false,
-          revAutoSync: true,
-          tpl: { replaceAudio: false, linkArtist: false, correctInfo: false, correctItems: [] },
-          customSourceOverride: false,
-          customNotesOverride: false,
+        state.songDrafts.clear();
+        const defaultErr = state.settings.defaultAudioErrorType || 2;
+        for (const s of state.songs) {
+          state.songDrafts.set(String(s.songId), {
+            checked: false,
+            replaceAudio: false,
+            localFileId: "",
+            matchInfo: null,
+            audioErrorType: s.status && !s.status.playable ? 1 : defaultErr,
+            name: s.name,
+            _orig_title: null,
+            _format_source_title: null,
+            subTitle: s.subTitle || "",
+            transName: s.transName || "",
+            publishTime: "",
+            languages: [],
+            originalCover: 0,
+            artists: s.artists.map((a) => ({ ...a })),
+            lyricArtists: [],
+            composeArtists: [],
+            arrangeArtists: [],
+            expanded: false,
+            expandedMore: false,
+            revAutoSync: true,
+            tpl: { replaceAudio: false, replaceCover: false, fixTrackOrder: false, linkArtist: false, correctInfo: false, correctItems: [] },
+            customSourceOverride: false,
+            customNotesOverride: false,
+            sourceText: state.globalSourceLinks || "",
+            notesText: "",
+            batchStatus: "",
+            batchMsg: "",
+            uploadPct: null,
+          });
+        }
+
+        state.albumRev = {
+          autoSync: true,
+          tpl: { replaceAudio: false, replaceCover: false, fixTrackOrder: false, linkArtist: false, correctInfo: false, correctItems: [] },
+          customSource: false,
+          customNotes: "",
           sourceText: state.globalSourceLinks || "",
           notesText: "",
-          batchStatus: "",
-          batchMsg: "",
-          uploadPct: null,
-        });
+        };
+        state.ignoredExtraFileIds = new Set();
+        state.appliedSwapRecords = [];
+        state.localCueDetected = false;
+
+        state.coverPool = [];
+        state.selectedCoverId = "";
+        $("processedCoverBox").innerHTML = `<span>如需替换封面，请在左侧点选一张参考封面</span>`;
+        $("coverModeBtns").classList.add("hidden");
+        $("coverMetaInfo").textContent = "";
+        if (merged.picUrl) {
+          addCoverToPool({ id: "orig_ncm", label: "网易云当前封面", url: merged.picUrl, isOrig: true });
+        }
+
+        $("swAlbumChip").textContent = `${merged.name || "未知专辑"} · ${merged.artists.map((a) => a.name).join(" / ") || "未知艺人"} (${state.songs.length} 首)`;
+        $("refSearchAlbum").value = merged.name;
+        $("refSearchArtist").value = merged.artists[0] ? merged.artists[0].name : "";
+
+        // If user already imported local audio before load/reload completed, auto-match them immediately!
+        if (state.localFiles.length > 0 && state.songs.length > 0) {
+          autoMatchLocalFilesToSongs({ openModalIfExtra: false });
+        }
+
+        renderAll();
+        const curJob = loadActiveJob();
+        const isActiveHere = curJob && String(curJob.albumId) === String(albumId) && curJob.status === "running";
+        if (!isActiveHere) setAlbumTabState("📋换源");
+
+        // Trigger background duplicate album check (non-blocking)
+        runDuplicateAlbumScan({ openModal: false, force: false }).catch(() => {});
+      })();
+      state.albumLoadPromise = task;
+      try {
+        await task;
+      } finally {
+        if (state.albumLoadPromise === task) state.albumLoadPromise = null;
       }
-
-      state.albumRev = {
-        autoSync: true,
-        tpl: { replaceAudio: false, linkArtist: false, correctInfo: false, correctItems: [] },
-        customSource: false,
-        customNotes: "",
-        sourceText: state.globalSourceLinks || "",
-        notesText: "",
-      };
-      state.ignoredExtraFileIds = new Set();
-      state.appliedSwapRecords = [];
-      state.localCueDetected = false;
-
-      state.coverPool = [];
-      state.selectedCoverId = "";
-      $("processedCoverBox").innerHTML = `<span>如需替换封面，请在左侧点选一张参考封面</span>`;
-      $("coverModeBtns").classList.add("hidden");
-      $("coverMetaInfo").textContent = "";
-      if (merged.picUrl) {
-        addCoverToPool({ id: "orig_ncm", label: "网易云当前封面", url: merged.picUrl, isOrig: true });
-      }
-
-      $("swAlbumChip").textContent = `${merged.name || "未知专辑"} · ${merged.artists.map((a) => a.name).join(" / ") || "未知艺人"} (${state.songs.length} 首)`;
-      $("refSearchAlbum").value = merged.name;
-      $("refSearchArtist").value = merged.artists[0] ? merged.artists[0].name : "";
-
-      renderAll();
-      const curJob = loadActiveJob();
-      const isActiveHere = curJob && String(curJob.albumId) === String(albumId) && curJob.status === "running";
-      if (!isActiveHere) setAlbumTabState("📋换源");
     }
 
     // =========================================================================
@@ -4269,8 +5100,13 @@
       refreshFormatNormCard();
     }
 
+    function getTrackOrderDiff() {
+      return Eng.buildTrackOrderDiff(state.origSongs, state.songs);
+    }
+
     function updateAlbumDiffBadges() {
-      const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap);
+      const orderDiff = getTrackOrderDiff();
+      const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap, orderDiff);
       const pill = $("albumDiffPill");
       if (diff.hasChanges) {
         pill.textContent = `已改 ${diff.changedLabels.length} 项：${diff.changedLabels.join("、")}`;
@@ -4279,6 +5115,16 @@
         pill.textContent = "未改动";
         pill.className = "pill";
       }
+      const orderPill = $("trackOrderChangedPill");
+      const resetOrderBtn = $("btnResetTrackOrder");
+      if (orderPill) {
+        orderPill.classList.toggle("hidden", !orderDiff.changed);
+        if (orderDiff.changed) {
+          orderPill.textContent = `${orderDiff.summary || "曲序/分碟已改"}（填入专辑页同步）`;
+        }
+      }
+      if (resetOrderBtn) resetOrderBtn.classList.toggle("hidden", !orderDiff.changed);
+
       const mark = (id, lockKey, changed) => {
         const el = $(id);
         if (!el) return;
@@ -4343,7 +5189,7 @@
     }
 
     function syncAlbumRevisionFromDiff(diffOpt = null, forceAuto = false) {
-      const diff = diffOpt || Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap);
+      const diff = diffOpt || Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap, getTrackOrderDiff());
       const rev = state.albumRev;
       const tplCfg = Eng.normalizeRevisionTemplates(state.settings.revisionTemplates);
       if (forceAuto) {
@@ -4380,6 +5226,12 @@
       const togBox = $("albumTplToggles");
       if (togBox) {
         togBox.innerHTML = `
+          <label class="tpl-chk-pill${rev.tpl.replaceCover ? " checked" : ""}">
+            <input type="checkbox" data-alb-tpl="replaceCover" ${rev.tpl.replaceCover ? "checked" : ""} /> 封面模板
+          </label>
+          <label class="tpl-chk-pill${rev.tpl.fixTrackOrder ? " checked" : ""}">
+            <input type="checkbox" data-alb-tpl="fixTrackOrder" ${rev.tpl.fixTrackOrder ? "checked" : ""} /> 曲序模板
+          </label>
           <label class="tpl-chk-pill${rev.tpl.linkArtist ? " checked" : ""}">
             <input type="checkbox" data-alb-tpl="linkArtist" ${rev.tpl.linkArtist ? "checked" : ""} /> 艺人关联模板
           </label>
@@ -4757,7 +5609,7 @@
         ${grey ? `<span class="pill red">无音源(灰) ${grey} 首</span>` : ""}
         ${lowQ ? `<span class="pill amber">有损/非无损 ${lowQ} 首</span>` : ""}
         <span class="pill green">已无损 ${lossless} 首</span>
-        <span class="pill purple">社区来源 ${community} / 版权库 ${total - community}</span>
+        <span class="pill purple">用户上传 ${community} / 版权库 ${total - community}</span>
         ${state.localFiles.length ? `<span class="pill blue">已导入本地音频 ${state.localFiles.length} 个 · 已匹配 ${bound} 首</span>` : ""}
       `;
       renderLocalAudioDiagnostics();
@@ -4803,7 +5655,10 @@
         rows.push(`
           <div class="local-alert-row">
             <span>⚠️ 检测到 <strong>${diag.unmatchedActive.length}</strong> 个多出的本地音频未匹配到当前专辑曲目（可能是 Bonus Track / 异版加曲 / 重复文件）。</span>
-            <button type="button" class="btn btn-primary btn-xs" id="btnOpenExtraAudioDialog">🔍 查看并处理多出的 ${diag.unmatchedActive.length} 个音频</button>
+            <div class="row" style="gap:6px;">
+              ${diag.missingSongs.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" id="btnQuickRematchAudio">⚡ 重新智能配对</button>` : ""}
+              <button type="button" class="btn btn-primary btn-xs" id="btnOpenExtraAudioDialog">🔍 查看并处理多出的 ${diag.unmatchedActive.length} 个音频</button>
+            </div>
           </div>
         `);
       } else if (diag.ignoredCount > 0) {
@@ -4818,6 +5673,14 @@
       if (rows.length) {
         alertBox.innerHTML = rows.join("");
         alertBox.classList.remove("hidden");
+        const quickRematchBtn = alertBox.querySelector("#btnQuickRematchAudio");
+        if (quickRematchBtn) {
+          quickRematchBtn.addEventListener("click", () => {
+            autoMatchLocalFilesToSongs({ openModalIfExtra: false });
+            renderDiagBar();
+            renderSongTable();
+          });
+        }
         const openBtn = alertBox.querySelector("#btnOpenExtraAudioDialog");
         if (openBtn) openBtn.addEventListener("click", () => openExtraAudioModal());
         const restoreBtn = alertBox.querySelector("#btnRestoreIgnoredExtras");
@@ -4991,10 +5854,18 @@
       $("btnStartBatchSongs").disabled = n === 0;
     }
 
+    function hideTrackSplitOverlay() {
+      const ov = $("trackSplitOverlay");
+      if (!ov) return;
+      ov.classList.add("hidden");
+      ov.dataset.splitIdx = "";
+    }
+
     function renderSongTable() {
       const tbody = $("songTableBody");
+      hideTrackSplitOverlay();
       if (!state.songs.length) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:20px;">未读取到该专辑的单曲列表</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:20px;">未读取到该专辑的单曲列表</td></tr>`;
         updateQueueButtons();
         refreshFormatNormCard();
         return;
@@ -5025,8 +5896,11 @@
       };
 
       const rowsHtml = [];
-      for (const s of state.songs) {
-        const d = state.songDrafts.get(s.songId);
+      for (let songIdx = 0; songIdx < state.songs.length; songIdx++) {
+        const s = state.songs[songIdx];
+        const prevSong = songIdx > 0 ? state.songs[songIdx - 1] : null;
+        const isDiscBoundary = !!(prevSong && Number(s.disc || 1) > Number(prevSong.disc || 1));
+        const d = state.songDrafts.get(String(s.songId));
         const boundFile = d.localFileId ? state.localFileMap.get(d.localFileId) : null;
         syncTrackRevision(s, d, false);
         const diff = Eng.computeSongEditDiff(s, { ...d, localFileName: boundFile ? boundFile.name : "" });
@@ -5057,6 +5931,57 @@
             ? `<span class="pill">已停止</span>`
             : "";
 
+        // Compute 3-way comparison data up front so BOTH collapsed row and expanded panel highlight diffs clearly!
+        const refT = refAlignedMap.get(String(s.songId)) || null;
+        const refTitle = refT && refT.title ? refT.title : "";
+        const refArtistsArr =
+          refT && Array.isArray(refT.artists) && refT.artists.length
+            ? refT.artists
+            : refCand && Array.isArray(refCand.artists)
+            ? refCand.artists
+            : [];
+        const refDurSec = refT ? Number(refT.durationSec || 0) : 0;
+
+        const localClean = boundFile ? Eng.cleanLocalAudioMetadata(boundFile, cleanCtx) : null;
+        const locTitle = (localClean && localClean.cleanTitle) || "";
+        const locArtistsArr = (localClean && localClean.cleanArtists) || [];
+        const locDurSec = boundFile ? Number(boundFile.durationSec || 0) : 0;
+
+        const refTitleVsCur = refTitle ? Eng.compareFieldValue(d.name, refTitle, "text") : "empty";
+        const locTitleVsCur = locTitle ? Eng.compareFieldValue(d.name, locTitle, "text") : "empty";
+        const refArtVsCur = refArtistsArr.length ? Eng.compareFieldValue(d.artists, refArtistsArr, "artists") : "empty";
+        const locArtVsCur = locArtistsArr.length ? Eng.compareFieldValue(d.artists, locArtistsArr, "artists") : "empty";
+
+        const origArtistsText = (s.artists || []).map((a) => a.name).join(" / ");
+        const refArtistsText = refArtistsArr.join(" / ");
+        const locArtistsText = locArtistsArr.join(" / ");
+
+        const titleMetaTags = [];
+        if (d.name.trim() !== s.name.trim()) {
+          titleMetaTags.push(`<div class="song-cmp-tag orig"><span class="song-cmp-lbl">网易云原名：</span><span>${escapeHtml(s.name)}</span></div>`);
+        }
+        if (refTitle) {
+          titleMetaTags.push(
+            `<div class="song-cmp-tag ${refTitleVsCur === "diff" ? "diff" : "same"}"><span class="song-cmp-lbl">参考单曲名：</span><span>${escapeHtml(refTitle)}</span></div>`
+          );
+        }
+        if (locTitle) {
+          titleMetaTags.push(
+            `<div class="song-cmp-tag ${locTitleVsCur === "diff" ? "diff" : "same"}"><span class="song-cmp-lbl">内嵌单曲名：</span><span>${escapeHtml(locTitle)}</span></div>`
+          );
+        }
+
+        const artistMetaTags = [];
+        if (diff.changes.artists && origArtistsText) {
+          artistMetaTags.push(`<div class="song-cmp-tag orig"><span class="song-cmp-lbl">网易云原艺人：</span><span>${escapeHtml(origArtistsText)}</span></div>`);
+        }
+        if (refArtVsCur === "diff" && refArtistsText) {
+          artistMetaTags.push(`<div class="song-cmp-tag diff"><span class="song-cmp-lbl">参考艺人：</span><span>${escapeHtml(refArtistsText)}</span></div>`);
+        }
+        if (locArtVsCur === "diff" && locArtistsText) {
+          artistMetaTags.push(`<div class="song-cmp-tag diff"><span class="song-cmp-lbl">内嵌艺人：</span><span>${escapeHtml(locArtistsText)}</span></div>`);
+        }
+
         // Collapsed Row: strictly clean read-only summary (NO inline edit boxes!)
         const roArtistHtml = (d.artists || []).length
           ? d.artists
@@ -5077,21 +6002,26 @@
           : `<div style="font-size:12px;color:#475569;font-weight:600;">${Eng.fmtDuration(s.durationSec)}</div>
              <div style="font-size:11px;color:#94a3b8;">未配对本地音频</div>`;
 
+        const curDisc = Math.max(1, parseInt(s.disc || 1, 10) || 1);
         rowsHtml.push(`
-          <tr class="${d.checked ? "row-checked" : ""}${d.expanded ? " row-expanded" : ""}" data-song-id="${escapeHtml(s.songId)}">
+          <tr class="${d.checked ? "row-checked" : ""}${d.expanded ? " row-expanded" : ""}${isDiscBoundary ? " disc-boundary-row" : ""}" data-song-id="${escapeHtml(s.songId)}" data-song-idx="${songIdx}">
+            <td class="drag-handle-cell"><span class="drag-handle" title="按住拖动调整曲目顺序">⋮⋮</span></td>
             <td style="text-align:center;"><input type="checkbox" class="song-chk" ${d.checked ? "checked" : ""} /></td>
             <td>
-              <div style="font-weight:700;color:#0f172a;">${String(s.disc).padStart(2, "0")}-${String(s.trackNo).padStart(2, "0")}</div>
-              <div style="font-size:11px;color:#64748b;">${Eng.fmtDuration(s.durationSec)}</div>
+              <div class="row" style="gap:4px;flex-wrap:nowrap;">
+                <span class="disc-num-badge disc-c-${(curDisc - 1) % 4}" title="碟号：鼠标悬停两行之间横线可分碟/取消分碟">D${curDisc}</span>
+                <span style="font-weight:700;color:#0f172a;">${String(s.trackNo).padStart(2, "0")}</span>
+              </div>
+              <div style="font-size:11px;color:#64748b;margin-top:2px;">${Eng.fmtDuration(s.durationSec)}</div>
               <a href="https://music.163.com/#/wiki/song?songId=${escapeHtml(s.songId)}" target="_blank" style="font-size:10.5px;color:#94a3b8;text-decoration:none;">#${escapeHtml(s.songId)}</a>
             </td>
             <td>
               <div class="song-ro-title">${escapeHtml(d.name)}</div>
-              ${d.name.trim() !== s.name.trim() ? `<div class="orig-hint"><span class="diff-tag">原：${escapeHtml(s.name)}</span></div>` : ""}
+              ${titleMetaTags.length ? `<div class="song-cmp-meta">${titleMetaTags.join("")}</div>` : ""}
             </td>
             <td>
               <div class="song-ro-artist">${roArtistHtml}</div>
-              ${diff.changes.artists ? `<div style="margin-top:3px;"><span class="diff-tag">艺人已改</span></div>` : ""}
+              ${artistMetaTags.length ? `<div class="song-cmp-meta">${artistMetaTags.join("")}</div>` : ""}
             </td>
             <td>
               <div class="row" style="gap:4px;">
@@ -5107,28 +6037,12 @@
               </div>
               <div class="row" style="gap:4px;">
                 <button type="button" class="btn btn-secondary btn-xs song-expand-btn">${d.expanded ? "收起 ▴" : "展开编辑 ▾"}</button>
-                ${diff.hasChanges ? `<button type="button" class="btn btn-primary btn-xs song-run-one-btn" title="单独打开这一首的单曲修改页并自动填表">打开填表</button>` : ""}
               </div>
             </td>
           </tr>
         `);
 
         if (d.expanded) {
-          const refT = refAlignedMap.get(String(s.songId)) || null;
-          const refTitle = refT && refT.title ? refT.title : "";
-          const refArtistsArr =
-            refT && Array.isArray(refT.artists) && refT.artists.length
-              ? refT.artists
-              : refCand && Array.isArray(refCand.artists)
-              ? refCand.artists
-              : [];
-          const refDurSec = refT ? Number(refT.durationSec || 0) : 0;
-
-          const localClean = boundFile ? Eng.cleanLocalAudioMetadata(boundFile, cleanCtx) : null;
-          const locTitle = (localClean && localClean.cleanTitle) || "";
-          const locArtistsArr = (localClean && localClean.cleanArtists) || [];
-          const locDurSec = boundFile ? Number(boundFile.durationSec || 0) : 0;
-
           const cmpCls = (status) => (status === "same" ? "cmp-same" : status === "diff" ? "cmp-diff" : "");
           const refTitleCmp = refTitle ? Eng.compareFieldValue(s.name, refTitle, "text") : "empty";
           const locTitleCmp = locTitle ? Eng.compareFieldValue(s.name, locTitle, "text") : "empty";
@@ -5143,9 +6057,6 @@
           const locDurCls = locDurCmp === "warn" ? "cmp-warn" : cmpCls(locDurCmp);
 
           const curArtistsText = (d.artists || []).map((a) => a.ncm_name || a.name).join(" / ");
-          const origArtistsText = (s.artists || []).map((a) => a.name).join(" / ");
-          const refArtistsText = refArtistsArr.join(" / ");
-          const locArtistsText = locArtistsArr.join(" / ");
 
           const songArtistChipsHtml = (d.artists || [])
             .map((a, ai) => {
@@ -5178,7 +6089,7 @@
 
           rowsHtml.push(`
             <tr class="row-sub" data-song-sub="${escapeHtml(s.songId)}">
-              <td colspan="7">
+              <td colspan="8">
                 <div class="song-sub-card">
                   <!-- Level-1 Block A: 3-Way Comparison Table -->
                   <div class="song-sub-section">
@@ -5437,9 +6348,15 @@
 
       tbody.innerHTML = rowsHtml.join("");
 
-      // Wire main read-only summary rows
+      // Wire main read-only summary rows + Drag-and-Drop Reorder (Aligned with Upload Helper)
+      const clearDragIndicators = () => {
+        tbody.querySelectorAll("tr").forEach((r) => r.classList.remove("dragging", "drag-over-top", "drag-over-bottom"));
+      };
+      let dragFromIdx = -1;
+
       tbody.querySelectorAll("tr[data-song-id]").forEach((tr) => {
         const sid = tr.dataset.songId;
+        const rowIdx = parseInt(tr.dataset.songIdx, 10);
         const d = state.songDrafts.get(sid);
         if (!d) return;
         tr.querySelector(".song-chk").addEventListener("change", (ev) => {
@@ -5451,8 +6368,63 @@
           d.expanded = !d.expanded;
           renderSongTable();
         });
-        const runOne = tr.querySelector(".song-run-one-btn");
-        if (runOne) runOne.addEventListener("click", () => startBatchForSongs([sid]));
+
+        const handleEl = tr.querySelector(".drag-handle");
+        if (handleEl) {
+          const enableDrag = () => { tr.draggable = true; };
+          const disableDrag = () => { if (dragFromIdx < 0) tr.draggable = false; };
+          handleEl.addEventListener("pointerdown", enableDrag);
+          handleEl.addEventListener("mousedown", enableDrag);
+          handleEl.addEventListener("pointerup", disableDrag);
+        }
+        tr.addEventListener("dragstart", (e) => {
+          dragFromIdx = rowIdx;
+          state.draggingSongIdx = rowIdx;
+          hideTrackSplitOverlay();
+          tr.classList.add("dragging");
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            try { e.dataTransfer.setData("text/plain", String(rowIdx)); } catch (_) {}
+          }
+        });
+        tr.addEventListener("dragover", (e) => {
+          if (dragFromIdx < 0 || dragFromIdx === rowIdx) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          const rect = tr.getBoundingClientRect();
+          const placeAfter = e.clientY > rect.top + rect.height / 2;
+          tbody.querySelectorAll("tr[data-song-id]").forEach((r) => {
+            if (r !== tr) r.classList.remove("drag-over-top", "drag-over-bottom");
+          });
+          tr.classList.toggle("drag-over-top", !placeAfter);
+          tr.classList.toggle("drag-over-bottom", placeAfter);
+        });
+        tr.addEventListener("dragleave", () => {
+          tr.classList.remove("drag-over-top", "drag-over-bottom");
+        });
+        tr.addEventListener("drop", (e) => {
+          e.preventDefault();
+          const fromIdx = dragFromIdx;
+          dragFromIdx = -1;
+          state.draggingSongIdx = -1;
+          tr.draggable = false;
+          clearDragIndicators();
+          if (fromIdx < 0 || fromIdx === rowIdx) return;
+          const rect = tr.getBoundingClientRect();
+          const placeAfter = e.clientY > rect.top + rect.height / 2;
+          const insertIdx = Eng.computeDropInsertIndex(fromIdx, rowIdx, placeAfter);
+          if (insertIdx === fromIdx) return;
+          const targetDisc = parseInt((state.songs[rowIdx] && state.songs[rowIdx].disc) || 1, 10) || 1;
+          state.songs = Eng.reorderSongList(state.songs, fromIdx, insertIdx, targetDisc);
+          updateAlbumDiffBadges();
+          renderSongTable();
+        });
+        tr.addEventListener("dragend", () => {
+          dragFromIdx = -1;
+          state.draggingSongIdx = -1;
+          tr.draggable = false;
+          clearDragIndicators();
+        });
       });
 
       // Wire Level-1 & Level-2 expanded drawers
@@ -5751,13 +6723,13 @@
           : "";
         const tracksCellHtml = trackCount
           ? `<div class="cand-cell nowrap">
-               <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首有差异</div>` : ""}</span>
+               <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首名异</div>` : ""}${trkCmpInfo.orderDiffCount > 0 ? `<div style="font-size:10.5px;color:#1d4ed8;">曲序/分碟不同</div>` : ""}</span>
                <button type="button" class="field-use-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
                <button type="button" class="field-use-btn" data-use="tracks" title="选用此参考源曲目名并设为三源对比参考源">选</button>
              </div>`
           : `<span style="color:#94a3b8;">0 首</span>`;
         const linkCellHtml = c.url
-          ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看 ↗</a><button type="button" class="field-use-btn" data-use="url" title="添加到默认参考资料链接池">添来源</button></div>`
+          ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看 ↗</a><button type="button" class="field-use-btn" data-use="url" title="设为默认参考资料链接（单条替换）">设为来源</button></div>`
           : `<span style="color:#94a3b8;">-</span>`;
 
         rows.push(`
@@ -5857,17 +6829,16 @@
       });
     }
 
-    function appendSourceUrl(url) {
-      if (!url) return;
-      const cur = String(state.globalSourceLinks || ($("edGlobalSourceLinks") && $("edGlobalSourceLinks").value) || "").trim();
-      const lines = cur ? cur.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
-      if (!lines.includes(url)) lines.push(url);
-      state.globalSourceLinks = lines.join("\n");
+    function setPrimarySourceUrl(url) {
+      const cleanUrl = String(url || "").trim();
+      if (!cleanUrl) return;
+      state.globalSourceLinks = cleanUrl;
       if ($("edGlobalSourceLinks")) $("edGlobalSourceLinks").value = state.globalSourceLinks;
+      state.albumRev.customSource = false;
       syncAlbumRevisionFromDiff(null, false);
       state.songs.forEach((s) => {
-        const d = state.songDrafts.get(s.songId);
-        if (d) syncTrackRevision(s, d, false);
+        const d = state.songDrafts.get(String(s.songId));
+        if (d && !d.customSourceOverride) syncTrackRevision(s, d, false);
       });
     }
 
@@ -5897,7 +6868,7 @@
         applyCandidate(idx, { tracks: true, url: true });
         renderCandidates();
       } else if (field === "url" && c.url) {
-        appendSourceUrl(c.url);
+        setPrimarySourceUrl(c.url);
         renderSongTable();
       }
       flashUseBtn(btnEl);
@@ -5907,7 +6878,7 @@
       const c = state.candidates[idx];
       if (!c) return;
       state.selectedRefIdx = idx;
-      if (scope.url && c.url) appendSourceUrl(c.url);
+      if (scope.url && c.url) setPrimarySourceUrl(c.url);
       if (scope.album) {
         if (c.title && !state.lockedMap.albumName) {
           state.albumDraft.name = c.title;
@@ -5966,7 +6937,62 @@
     // =========================================================================
     // 6F. Local Audio Folder / File Import, Drag-and-Drop & Extra-File Inquiry
     // =========================================================================
+    function autoMatchLocalFilesToSongs({ openModalIfExtra = false } = {}) {
+      if (!state.songs.length || !state.localFiles.length) return { matchedCount: 0, unmatchedActiveCount: 0 };
+      const supportedLossless = state.localFiles.filter((f) => f.isLossless && f.isNcmSupported && !state.ignoredExtraFileIds.has(f.id));
+      const supportedAny = state.localFiles.filter((f) => f.isNcmSupported && !state.ignoredExtraFileIds.has(f.id));
+      const matchPool = supportedLossless.length ? supportedLossless : supportedAny;
+
+      const { bindings } = Eng.matchLocalFilesToNcmSongs(state.songs, matchPool, {
+        albumContext: getAlbumCleanContext(),
+      });
+      let matchedCount = 0;
+      let autoCheckedUpgrade = 0;
+      for (const s of state.songs) {
+        const sid = String(s.songId);
+        const d = state.songDrafts.get(sid);
+        const b = bindings.get(sid);
+        if (d && b && b.file) {
+          d.localFileId = b.file.id;
+          d.replaceAudio = true;
+          d.matchInfo = b;
+          matchedCount++;
+          if (s.status && s.status.needsUpgrade && !b.file.oversized) {
+            d.checked = true;
+            autoCheckedUpgrade++;
+          }
+          syncTrackRevision(s, d, false);
+        }
+      }
+      if (matchedCount > 0 && autoCheckedUpgrade === 0) {
+        for (const s of state.songs) {
+          const d = state.songDrafts.get(String(s.songId));
+          if (d && d.localFileId && !(state.localFileMap.get(d.localFileId) && state.localFileMap.get(d.localFileId).oversized)) {
+            d.checked = true;
+          }
+        }
+      }
+      const diag = Eng.analyzeExtraLocalAudioFiles(state.songs, state.localFiles, state.songDrafts, {
+        ignoredIds: state.ignoredExtraFileIds,
+        albumContext: getAlbumCleanContext(),
+      });
+      if (openModalIfExtra && diag.unmatchedActive.length > 0) {
+        openExtraAudioModal();
+      }
+      return { matchedCount, unmatchedActiveCount: diag.unmatchedActive.length };
+    }
+
     async function ingestLocalEntries(rawEntries, folderLabel = "") {
+      // Ensure album tracklist has finished loading before matching (prevents 0-match race!)
+      if (!state.origAlbum) {
+        if (state.albumLoadPromise) {
+          $("localImportHint").textContent = "等待当前专辑曲目加载完成后自动配对...";
+          try { await state.albumLoadPromise; } catch (_) {}
+        } else {
+          await loadCurrentAlbumData();
+        }
+      }
+
       const audioEntries = [];
       const imageEntries = [];
       let cueCount = 0;
@@ -6013,52 +7039,19 @@
       state.localFiles.sort((a, b) => a.disc - b.disc || a.trackNo - b.trackNo || a.name.localeCompare(b.name));
       state.localCueDetected = cueCount > 0 && state.localFiles.filter((f) => f.isLossless).length <= cueCount;
 
-      // Prioritize supported lossless pool when matching (same rule as Upload Helper)
-      const supportedLossless = state.localFiles.filter((f) => f.isLossless && f.isNcmSupported && !state.ignoredExtraFileIds.has(f.id));
-      const supportedAny = state.localFiles.filter((f) => f.isNcmSupported && !state.ignoredExtraFileIds.has(f.id));
-      const matchPool = supportedLossless.length ? supportedLossless : supportedAny;
-
-      const { bindings } = Eng.matchLocalFilesToNcmSongs(state.songs, matchPool);
-      let matchedCount = 0;
-      let autoCheckedUpgrade = 0;
-      for (const s of state.songs) {
-        const d = state.songDrafts.get(s.songId);
-        const b = bindings.get(s.songId);
-        if (d && b && b.file) {
-          d.localFileId = b.file.id;
-          d.replaceAudio = true;
-          d.matchInfo = b;
-          matchedCount++;
-          if (s.status.needsUpgrade && !b.file.oversized) {
-            d.checked = true;
-            autoCheckedUpgrade++;
-          }
-          syncTrackRevision(s, d, false);
-        }
-      }
-      if (matchedCount > 0 && autoCheckedUpgrade === 0) {
-        for (const s of state.songs) {
-          const d = state.songDrafts.get(s.songId);
-          if (d && d.localFileId && !state.localFileMap.get(d.localFileId)?.oversized) d.checked = true;
-        }
-      }
-
-      const diag = Eng.analyzeExtraLocalAudioFiles(state.songs, state.localFiles, state.songDrafts, {
-        ignoredIds: state.ignoredExtraFileIds,
-        albumContext: getAlbumCleanContext(),
-      });
+      const { matchedCount, unmatchedActiveCount } = autoMatchLocalFilesToSongs({ openModalIfExtra: false });
 
       $("preImportBar").classList.toggle("active", state.localFiles.length > 0);
       $("btnClearLocalAudio").classList.toggle("hidden", state.localFiles.length === 0);
       $("localImportHint").textContent =
         `${folderLabel ? `已导入「${folderLabel}」：` : "已导入本地文件："}${parsed.length} 个音频，智能匹配 ${matchedCount}/${state.songs.length} 首` +
-        (diag.unmatchedActive.length ? `（检测到 ${diag.unmatchedActive.length} 个多出音频，请在弹窗确认处理方式）` : "");
+        (unmatchedActiveCount ? `（检测到 ${unmatchedActiveCount} 个多出音频，请在弹窗确认处理方式）` : "");
 
       renderDiagBar();
       renderSongTable();
 
-      // Immediately open interactive inquiry modal when extra local audio files are detected!
-      if (diag.unmatchedActive.length > 0) {
+      // Only open extra-audio inquiry modal when genuine extra unmatched audio exists after matching
+      if (state.songs.length > 0 && unmatchedActiveCount > 0) {
         openExtraAudioModal();
       }
     }
@@ -6121,7 +7114,8 @@
         $("edAlbumDate").scrollIntoView({ block: "center" });
         return;
       }
-      const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap);
+      const orderDiff = getTrackOrderDiff();
+      const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap, orderDiff);
       if (!diff.hasChanges) {
         logBatch("当前专辑信息未检测到任何修改项，无需在专辑页填表。");
         return;
@@ -6173,6 +7167,11 @@
         if (ch.description) {
           const r = await fillWikiTextField("f-production", "专辑介绍", ch.description);
           logBatch(`专辑介绍：${r.ok ? "OK" : "已跳过"}`);
+        }
+        if (ch.trackOrder && ch.trackOrder.changed) {
+          logBatch(`开始同步${ch.trackOrder.summary || "曲序与分碟"}...`);
+          const r = await applyWikiAlbumDiscAndTrackOrder(ch.trackOrder, logBatch);
+          logBatch(`曲序/分碟：${r.ok ? `OK (调整 ${r.moves || 0} 次)` : `需核对 (${r.reason})`}`);
         }
 
         const srcVal = String($("edAlbumSource").value || state.albumRev.sourceText || "").trim();
@@ -6822,22 +7821,32 @@
       const draftTpl = Eng.normalizeRevisionTemplates({
         target: $("setTplTarget").value,
         replaceAudio: $("setTplReplaceAudio").value,
+        replaceCover: $("setTplReplaceCover").value,
+        fixTrackOrder: $("setTplFixTrackOrder").value,
         linkArtist: $("setTplLinkArtist").value,
         correctInfo: $("setTplCorrectInfo").value,
       });
-      const sample = Eng.composeRevisionTemplateText(draftTpl, {
+      const songSample = Eng.composeRevisionTemplateText(draftTpl, {
         replaceAudio: true,
         linkArtist: true,
         correctInfo: true,
-        correctItems: ["曲目名称", "专辑名称", "艺人名称"],
+        correctItems: ["曲目名称", "艺人名称"],
+      });
+      const albumSample = Eng.composeRevisionTemplateText(draftTpl, {
+        replaceCover: true,
+        fixTrackOrder: true,
+        linkArtist: true,
+        correctInfo: true,
+        correctItems: ["专辑名称", "专辑类型"],
       });
       const applied = Eng.applyComposedTemplateToFields({
         baseLinks: "https://www.discogs.com/release/123456",
-        composedText: sample,
+        composedText: songSample,
         target: draftTpl.target,
       });
       box.innerHTML =
-        `<div><strong>三模板全选拼贴预览：</strong>${escapeHtml(sample || "（空）")}</div>` +
+        `<div><strong>单曲拼贴示例：</strong>${escapeHtml(songSample || "（空）")}</div>` +
+        `<div style="margin-top:3px;"><strong>专辑拼贴示例：</strong>${escapeHtml(albumSample || "（空）")}</div>` +
         `<div class="sub-hint" style="margin-top:4px;">实际写入效果：${
           draftTpl.target === "source_after_link"
             ? `资料来源 = <code>${escapeHtml(applied.source)}</code>`
@@ -6861,6 +7870,8 @@
       const tpl = Eng.normalizeRevisionTemplates(s.revisionTemplates);
       $("setTplTarget").value = tpl.target;
       $("setTplReplaceAudio").value = tpl.replaceAudio;
+      $("setTplReplaceCover").value = tpl.replaceCover;
+      $("setTplFixTrackOrder").value = tpl.fixTrackOrder;
       $("setTplLinkArtist").value = tpl.linkArtist;
       $("setTplCorrectInfo").value = tpl.correctInfo;
       renderSettingsTplPreview();
@@ -6880,6 +7891,169 @@
           const el = $("settingsTplBox");
           if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
         }, 60);
+      }
+    }
+
+    // =========================================================================
+    // 6H-2. Duplicate Album Auto-Detection & Repeat-Error Modal
+    // =========================================================================
+    function updateDupLaunchButton() {
+      const btn = $("btnDupLaunchRepeatError");
+      if (!btn) return;
+      const cnt = $("dupAlbumList").querySelectorAll(".dup-item-chk:checked").length;
+      btn.disabled = cnt === 0;
+      btn.textContent = `🚀 前往重复专辑报错并自动填表 (${cnt} 张)`;
+    }
+
+    function renderDupAlbumModal() {
+      const orig = state.origAlbum;
+      const curBox = $("dupCurAlbumBox");
+      if (orig && curBox) {
+        const curArt = (orig.artists || []).map((a) => a.ncm_name || a.name).join(" / ") || "未知艺人";
+        const curLossless = (state.origSongs || []).filter((s) => s.status && s.status.playable && !s.status.needsUpgrade).length;
+        const curOfficial = (state.origSongs || []).some((s) => s.status && s.status.isOfficialCopyright);
+        curBox.innerHTML =
+          `<strong>当前编辑专辑：</strong>${escapeHtml(orig.name)} <span style="color:#64748b;">(#${escapeHtml(orig.albumId)})</span> · ${escapeHtml(curArt)} · ` +
+          `${escapeHtml(orig.publishTime || "日期未知")} · ${(state.origSongs || []).length} 首 · ` +
+          `<span class="pill ${curOfficial ? "blue" : "purple"}">${curOfficial ? "版权库" : "用户上传"}</span> ` +
+          `<span class="pill ${curLossless > 0 ? "green" : "amber"}">无损 ${curLossless}/${(state.origSongs || []).length}</span>`;
+      }
+
+      const listEl = $("dupAlbumList");
+      const statusEl = $("dupModalStatus");
+      if (state.dupScanning) {
+        statusEl.textContent = "正在检索该艺人专辑目录与网易云站内搜索，自动比对疑似重复专辑...";
+        listEl.innerHTML = `<div class="sub-hint" style="text-align:center;padding:18px;">🔍 检测中，请稍候...</div>`;
+        updateDupLaunchButton();
+        return;
+      }
+
+      const res = state.dupScanResult;
+      const autoList = (res && Array.isArray(res.duplicates)) ? res.duplicates : [];
+      const merged = [
+        ...autoList.map((d) => ({ ...d, isManual: false })),
+        ...(state.dupManualLinks || []).filter((m) => !autoList.some((a) => String(a.albumId) === String(m.albumId))),
+      ];
+
+      if (!merged.length) {
+        statusEl.textContent = res
+          ? `已扫描 ${res.scannedCount} 张站内候选专辑，未检测到明显重复专辑；如已知重复专辑链接或 ID，可在下方手动添加。`
+          : "尚未执行检测，请点击右上角「重新全库检测」。";
+        listEl.innerHTML = `<div class="sub-hint" style="text-align:center;padding:16px;">未发现疑似重复专辑</div>`;
+        updateDupLaunchButton();
+        return;
+      }
+
+      statusEl.textContent = `已扫描 ${res ? res.scannedCount : merged.length} 张站内专辑，找到 ${merged.length} 张候选重复专辑（高置信度项已默认勾选）：`;
+      listEl.innerHTML = merged
+        .map((d, idx) => {
+          const checked = d.isManual || d.confidence === "high";
+          return `
+            <label class="dup-item${d.confidence === "high" ? " high" : ""}">
+              <input type="checkbox" class="dup-item-chk" data-dup-url="${escapeHtml(d.url)}" ${checked ? "checked" : ""} style="margin-top:4px;accent-color:#e60026;" />
+              ${d.picUrl ? `<img src="${escapeHtml(d.picUrl)}?param=96y96" referrerpolicy="no-referrer" alt="" />` : ""}
+              <div class="dup-item-body">
+                <div class="row" style="justify-content:space-between;gap:6px;">
+                  <div>
+                    <a href="${escapeHtml(d.url)}" target="_blank" rel="noopener" style="font-weight:700;font-size:13px;color:#0f172a;text-decoration:none;">${escapeHtml(d.name || `专辑 #${d.albumId}`)} ↗</a>
+                    <span style="font-size:11px;color:#64748b;margin-left:4px;">#${escapeHtml(d.albumId)}</span>
+                  </div>
+                  ${d.isManual ? `<button type="button" class="btn btn-ghost btn-xs dup-rm-manual" data-manual-id="${escapeHtml(d.albumId)}">移除</button>` : ""}
+                </div>
+                <div style="font-size:12px;color:#475569;margin-top:2px;">
+                  ${escapeHtml(d.artistText || "-")}${d.publishTime ? ` · ${escapeHtml(d.publishTime)}` : ""}${d.trackCount ? ` · ${d.trackCount} 首` : ""}
+                </div>
+                <div class="row" style="gap:4px;margin-top:4px;">
+                  ${
+                    d.isManual
+                      ? `<span class="pill blue">手动添加</span>`
+                      : `<span class="pill ${d.confidence === "high" ? "amber" : ""}">${d.confidence === "high" ? "高度疑似重复" : "可能重复"}</span>`
+                  }
+                  ${d.sourceLabel ? `<span class="pill ${d.isOfficial ? "blue" : "purple"}">${escapeHtml(d.sourceLabel)}</span>` : ""}
+                  ${d.trackCount ? `<span class="pill ${d.losslessCount > 0 ? "green" : ""}">无损 ${d.losslessCount}/${d.trackCount}</span>` : ""}
+                  ${(d.reasons || []).map((rs) => `<span class="pill">${escapeHtml(rs)}</span>`).join("")}
+                </div>
+                <div style="font-size:11px;color:#64748b;margin-top:3px;font-family:Consolas,monospace;">${escapeHtml(d.url)}</div>
+              </div>
+            </label>
+          `;
+        })
+        .join("");
+
+      listEl.querySelectorAll(".dup-item-chk").forEach((cb) => cb.addEventListener("change", updateDupLaunchButton));
+      listEl.querySelectorAll(".dup-rm-manual").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          const rmId = btn.dataset.manualId;
+          state.dupManualLinks = (state.dupManualLinks || []).filter((x) => String(x.albumId) !== String(rmId));
+          renderDupAlbumModal();
+        });
+      });
+      updateDupLaunchButton();
+    }
+
+    function updateDupHeaderAndBanner() {
+      const btn = $("btnOpenDupModal");
+      const banner = $("dupAlertBanner");
+      const bannerText = $("dupAlertBannerText");
+      const dups = (state.dupScanResult && state.dupScanResult.duplicates) || [];
+      const highCnt = dups.filter((d) => d.confidence === "high").length;
+      if (btn) {
+        if (state.dupScanning) {
+          btn.textContent = "🔁 检测重复中...";
+        } else if (dups.length > 0) {
+          btn.textContent = `🔁 发现 ${dups.length} 张重复专辑`;
+          btn.classList.add("btn-primary");
+          btn.classList.remove("btn-secondary");
+        } else {
+          btn.textContent = "🔁 重复专辑报重";
+          btn.classList.remove("btn-primary");
+          btn.classList.add("btn-secondary");
+        }
+      }
+      if (banner && bannerText) {
+        if (dups.length > 0 && !state.dupBannerDismissed) {
+          const first = dups[0];
+          bannerText.textContent =
+            `⚠️ 检测到网易云站内有 ${dups.length} 张疑似重复专辑` +
+            (highCnt ? `（其中 ${highCnt} 张高度疑似，如「${first.name}」#${first.albumId} · ${first.sourceLabel}）` : "") +
+            `，可一键打开报重页自动填表`;
+          banner.classList.remove("hidden");
+        } else {
+          banner.classList.add("hidden");
+        }
+      }
+    }
+
+    async function runDuplicateAlbumScan({ openModal = false, force = false } = {}) {
+      if (!state.origAlbum) return;
+      if (openModal) {
+        $("dupAlbumModal").classList.remove("hidden");
+      }
+      if (state.dupScanning) {
+        if (openModal) renderDupAlbumModal();
+        return;
+      }
+      if (!force && state.dupScanResult) {
+        updateDupHeaderAndBanner();
+        if (openModal) renderDupAlbumModal();
+        return;
+      }
+      state.dupScanning = true;
+      updateDupHeaderAndBanner();
+      if (openModal) renderDupAlbumModal();
+      try {
+        const res = await Eng.detectDuplicateNcmAlbums(state.origAlbum, { requestFn: gmRequest });
+        state.dupScanResult = res;
+      } catch (_) {
+        state.dupScanResult = { duplicates: [], scannedCount: 0, queries: [] };
+      } finally {
+        state.dupScanning = false;
+        updateDupHeaderAndBanner();
+        if (!$("dupAlbumModal").classList.contains("hidden")) {
+          renderDupAlbumModal();
+        }
       }
     }
 
@@ -7031,7 +8205,7 @@
         if (item.coverUrl) {
           addCoverToPool({ id: `cov_url_${Date.now()}`, label: `${item.platform} (直链)`, url: item.coverUrl, width: item.coverWidth, height: item.coverHeight });
         }
-        appendSourceUrl(item.url || url);
+        setPrimarySourceUrl(item.url || url);
         renderCandidates();
         renderSongTable();
         $("refStatusStrip").innerHTML = `<span class="pill green">✅ 直链解析成功：${escapeHtml(item.platform)} · ${escapeHtml(item.title)} (${(item.tracks || []).length} 首)</span>`;
@@ -7203,18 +8377,6 @@
       renderAlbumForm();
     });
 
-    // Album Revision Source/Notes & Template Auto-Sync
-    $("btnSyncAlbumTplAuto").addEventListener("click", () => syncAlbumRevisionFromDiff(null, true));
-    $("edAlbumSource").addEventListener("input", (ev) => {
-      state.albumRev.customSource = true;
-      state.albumRev.sourceText = ev.target.value;
-    });
-    $("edAlbumNotes").addEventListener("input", (ev) => {
-      state.albumRev.autoSync = false;
-      state.albumRev.customNotes = ev.target.value;
-      state.albumRev.notesText = ev.target.value;
-    });
-
     // Format Normalization Card Wiring (100% Upload Helper)
     const FORMAT_HELP_TIP_HTML = [
       `<div style="font-weight:700;font-size:12.5px;margin-bottom:6px;color:#fff;">✨ 格式规范化说明</div>`,
@@ -7265,18 +8427,6 @@
       $("btnRestoreOrigAlbumTitle").classList.add("hidden");
       renderAlbumForm();
     });
-
-    // Album Revision Source/Notes & Template Auto-Sync
-    $("btnSyncAlbumTplAuto").addEventListener("click", () => syncAlbumRevisionFromDiff(null, true));
-    $("edAlbumSource").addEventListener("input", (ev) => {
-      state.albumRev.customSource = true;
-      state.albumRev.sourceText = ev.target.value;
-    });
-    $("edAlbumNotes").addEventListener("input", (ev) => {
-      state.albumRev.autoSync = false;
-      state.albumRev.customNotes = ev.target.value;
-      state.albumRev.notesText = ev.target.value;
-    });
     $("btnRestoreOrigTitles").addEventListener("click", () => {
       state.songDrafts.forEach((d) => {
         if (typeof d._orig_title === "string") d.name = d._orig_title;
@@ -7308,7 +8458,78 @@
       });
     });
 
-    // Song batch selection, expand/collapse & presets
+    // Song batch selection, expand/collapse, disc-split & reorder controls
+    $("btnAlignOrderFromRef").addEventListener("click", () => {
+      const refCand = getActiveRefCandidate();
+      if (!refCand || !Array.isArray(refCand.tracks) || !refCand.tracks.length) {
+        logBatch("请先在 ① 中检索并选中一个包含曲目列表的参考资料。");
+        return;
+      }
+      state.songs = Eng.reorderSongsByReferenceTracks(state.songs, refCand.tracks);
+      updateAlbumDiffBadges();
+      renderSongTable();
+      const od = getTrackOrderDiff();
+      logBatch(od.changed ? `已按 [${refCand.platform}] 对齐曲序/分碟（${od.summary}），点击⑥「填入当前专辑页修改」时将自动同步。` : `当前曲序与分碟已和 [${refCand.platform}] 一致。`);
+    });
+    $("btnResetTrackOrder").addEventListener("click", () => {
+      if (!state.origSongs.length) return;
+      state.songs = Eng.normalizeContiguousDiscs(state.origSongs.map((s) => ({ ...s })));
+      updateAlbumDiffBadges();
+      renderSongTable();
+    });
+
+    // Hover-between-rows Disc Split Overlay (Aligned 1:1 with Upload Helper)
+    const songTableWrapEl = $("songTableWrap");
+    const splitOvEl = $("trackSplitOverlay");
+    const splitToggleBtn = $("btnTrackSplitToggle");
+    if (songTableWrapEl && splitOvEl && splitToggleBtn) {
+      songTableWrapEl.addEventListener("mousemove", (e) => {
+        if (state.draggingSongIdx >= 0 || state.songs.length < 2) {
+          hideTrackSplitOverlay();
+          return;
+        }
+        if (splitOvEl.contains(e.target)) return;
+        const rows = Array.from($("songTableBody").querySelectorAll("tr[data-song-id]"));
+        if (rows.length < 2) {
+          hideTrackSplitOverlay();
+          return;
+        }
+        const wrapRect = songTableWrapEl.getBoundingClientRect();
+        let bestIdx = -1;
+        let bestDist = 999;
+        let bestY = 0;
+        for (let i = 1; i < rows.length; i++) {
+          const r = rows[i].getBoundingClientRect();
+          const dist = Math.abs(e.clientY - r.top);
+          if (dist <= 11 && dist < bestDist) {
+            bestDist = dist;
+            bestIdx = i;
+            bestY = r.top - wrapRect.top + songTableWrapEl.scrollTop;
+          }
+        }
+        if (bestIdx >= 1 && bestIdx < state.songs.length) {
+          const isAlreadySplit = Number(state.songs[bestIdx].disc || 1) > Number(state.songs[bestIdx - 1].disc || 1);
+          splitOvEl.dataset.splitIdx = String(bestIdx);
+          splitOvEl.style.top = `${Math.round(bestY)}px`;
+          splitToggleBtn.textContent = isAlreadySplit ? "✕ 取消分碟" : "✂ 在此分碟";
+          splitToggleBtn.classList.toggle("is-merge", isAlreadySplit);
+          splitOvEl.classList.remove("hidden");
+        } else {
+          hideTrackSplitOverlay();
+        }
+      });
+      songTableWrapEl.addEventListener("mouseleave", hideTrackSplitOverlay);
+      splitToggleBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const splitIdx = parseInt(splitOvEl.dataset.splitIdx || "", 10);
+        if (!Number.isInteger(splitIdx) || splitIdx < 1 || splitIdx >= state.songs.length) return;
+        state.songs = Eng.toggleDiscSplitAt(state.songs, splitIdx);
+        hideTrackSplitOverlay();
+        updateAlbumDiffBadges();
+        renderSongTable();
+      });
+    }
+
     $("btnExpandAllSongs").addEventListener("click", () => {
       state.songDrafts.forEach((d) => { d.expanded = true; });
       renderSongTable();
@@ -7415,10 +8636,84 @@
       logBatch("⏹ 已停止继续打开剩余单曲标签页（已打开且填完的页面可继续手动核对提交）。");
     });
 
+    // Duplicate Album Detection & Repeat-Error Modal Wiring
+    $("btnOpenDupModal").addEventListener("click", () => runDuplicateAlbumScan({ openModal: true, force: !state.dupScanResult }));
+    $("btnBannerOpenDupModal").addEventListener("click", () => runDuplicateAlbumScan({ openModal: true, force: false }));
+    $("btnBannerDismissDup").addEventListener("click", () => {
+      state.dupBannerDismissed = true;
+      $("dupAlertBanner").classList.add("hidden");
+    });
+    $("closeDupAlbumModal").addEventListener("click", () => $("dupAlbumModal").classList.add("hidden"));
+    $("btnDupRescan").addEventListener("click", () => runDuplicateAlbumScan({ openModal: true, force: true }));
+    const addManualDup = async () => {
+      const raw = String($("dupManualLinkInput").value || "").trim();
+      const dupId = Eng.extractNcmAlbumIdFromInput(raw);
+      if (!dupId || dupId === String(albumId)) {
+        $("dupModalStatus").textContent = dupId === String(albumId)
+          ? "不能填写当前正在编辑的专辑自身 ID，请输入其他重复专辑链接或 ID。"
+          : "未能识别有效的网易云专辑链接或 ID（示例：https://music.163.com/#/album?id=123456）。";
+        return;
+      }
+      const url = Eng.buildDuplicateAlbumUrl(dupId);
+      if (!(state.dupManualLinks || []).some((x) => String(x.albumId) === dupId)) {
+        let info = { albumId: dupId, url, name: `专辑 #${dupId}`, artistText: "", publishTime: "", picUrl: "", trackCount: 0, losslessCount: 0, isOfficial: false, sourceLabel: "", confidence: "high", reasons: ["手动添加"], isManual: true };
+        try {
+          const resp = await fetch(`/api/v1/album/${encodeURIComponent(dupId)}`, { credentials: "same-origin" });
+          const data = await resp.json();
+          if (data && data.code === 200) {
+            const det = Eng.normalizeNcmAlbumResponse(data);
+            const losslessCnt = det.songs.filter((s) => s.status && s.status.playable && !s.status.needsUpgrade).length;
+            const offCnt = det.songs.filter((s) => s.status && s.status.isOfficialCopyright).length;
+            const isOff = offCnt > 0 && offCnt >= det.songs.length / 2;
+            info = {
+              ...info,
+              name: det.name || info.name,
+              artistText: det.artists.map((a) => a.ncm_name || a.name).join(" / "),
+              publishTime: det.publishTime || "",
+              picUrl: det.picUrl || "",
+              trackCount: det.songs.length,
+              losslessCount: losslessCnt,
+              isOfficial: isOff,
+              sourceLabel: isOff ? "版权库" : "用户上传",
+            };
+          }
+        } catch (_) {}
+        state.dupManualLinks.push(info);
+      }
+      $("dupManualLinkInput").value = "";
+      renderDupAlbumModal();
+    };
+    $("btnDupAddManual").addEventListener("click", addManualDup);
+    $("dupManualLinkInput").addEventListener("keydown", (e) => { if (e.key === "Enter") addManualDup(); });
+    $("btnDupLaunchRepeatError").addEventListener("click", () => {
+      const links = Array.from($("dupAlbumList").querySelectorAll(".dup-item-chk:checked"))
+        .map((cb) => cb.dataset.dupUrl)
+        .filter(Boolean);
+      if (!links.length) return;
+      const notes = String($("dupModalNotes").value || "").trim();
+      saveRepeatErrorJob(albumId, { links, notes });
+      const targetUrl = `https://music.163.com/#/wiki/album-repeat-error?albumId=${encodeURIComponent(albumId)}`;
+      $("dupAlbumModal").classList.add("hidden");
+      if (typeof GM_openInTab === "function") {
+        GM_openInTab(targetUrl, { active: true, insert: true, setParent: true });
+      } else {
+        window.open(targetUrl, "_blank");
+      }
+      logBatch(`已打开重复专辑报错页，将自动填入 ${links.length} 条冲突专辑链接与备注。`);
+    });
+
     // Extra Local Audio Inquiry Modal Wiring
     const closeExtraModal = () => $("extraAudioModal").classList.add("hidden");
     $("closeExtraAudioModal").addEventListener("click", closeExtraModal);
     $("btnKeepAllExtraAudio").addEventListener("click", closeExtraModal);
+    $("btnRematchExtraAudio").addEventListener("click", () => {
+      state.ignoredExtraFileIds.clear();
+      const { matchedCount, unmatchedActiveCount } = autoMatchLocalFilesToSongs({ openModalIfExtra: false });
+      closeExtraModal();
+      renderDiagBar();
+      renderSongTable();
+      logBatch(`已重新智能配对本地音频：匹配 ${matchedCount}/${state.songs.length} 首${unmatchedActiveCount ? `（仍余 ${unmatchedActiveCount} 个多出音频）` : ""}。`);
+    });
     $("btnIgnoreAllExtraAudio").addEventListener("click", () => {
       $("extraAudioList")
         .querySelectorAll(".extra-audio-item[data-extra-fid]")
@@ -7554,7 +8849,7 @@
       state.settingsPriorityDraft = Eng.DEFAULT_PLATFORM_PRIORITY.slice();
       renderSourcePriorityList();
     });
-    ["setTplTarget", "setTplReplaceAudio", "setTplLinkArtist", "setTplCorrectInfo"].forEach((id) => {
+    ["setTplTarget", "setTplReplaceAudio", "setTplReplaceCover", "setTplFixTrackOrder", "setTplLinkArtist", "setTplCorrectInfo"].forEach((id) => {
       $(id).addEventListener("input", renderSettingsTplPreview);
       $(id).addEventListener("change", renderSettingsTplPreview);
     });
@@ -7562,6 +8857,8 @@
       const def = Eng.DEFAULT_REVISION_TEMPLATES;
       $("setTplTarget").value = def.target;
       $("setTplReplaceAudio").value = def.replaceAudio;
+      $("setTplReplaceCover").value = def.replaceCover;
+      $("setTplFixTrackOrder").value = def.fixTrackOrder;
       $("setTplLinkArtist").value = def.linkArtist;
       $("setTplCorrectInfo").value = def.correctInfo;
       renderSettingsTplPreview();
@@ -7583,6 +8880,8 @@
         revisionTemplates: Eng.normalizeRevisionTemplates({
           target: $("setTplTarget").value,
           replaceAudio: $("setTplReplaceAudio").value,
+          replaceCover: $("setTplReplaceCover").value,
+          fixTrackOrder: $("setTplFixTrackOrder").value,
           linkArtist: $("setTplLinkArtist").value,
           correctInfo: $("setTplCorrectInfo").value,
         }),
@@ -7646,7 +8945,7 @@
     // ESC closes modals cleanly
     const onKeyDown = (ev) => {
       if (ev.key !== "Escape") return;
-      for (const id of ["extraAudioModal", "subtitlePresetModal", "artistModal", "langModal", "settingsModal"]) {
+      for (const id of ["dupAlbumModal", "extraAudioModal", "subtitlePresetModal", "artistModal", "langModal", "settingsModal"]) {
         if (!$(id).classList.contains("hidden")) {
           $(id).classList.add("hidden");
           return;

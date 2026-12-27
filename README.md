@@ -9,7 +9,7 @@
 [![Userscript](https://img.shields.io/badge/Engine-Tampermonkey%20%7C%20Violentmonkey-00485B?style=flat-square&logo=tampermonkey&logoColor=white)](https://www.tampermonkey.net/)
 [![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.0.87-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
 [![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.2.3-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
-[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.3.0-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
+[![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.4.0-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
 
 </div>
 
@@ -28,7 +28,7 @@
 | :--- | :--- | :---: | :---: |
 | **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.0.87` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
 | **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.2.3` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
-| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 批改资料**<br>网易云「专辑/单曲资料修改」页 | `v1.3.0` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
+| **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 调曲序分碟 / 重复报重**<br>网易云「专辑/单曲资料修改」与「重复专辑报错」页 | `v1.4.0` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
 
 > [!TIP]
 > **组合联动规则（不装多余脚本，绝不出现多余按钮）**
@@ -80,12 +80,14 @@
 - **页面内自动填表**：
   - 按序完成基础信息、1:1 封面上传与裁剪确认、分碟添加与音频逐首上传、单曲元数据同步、资料来源与发布需知勾选，全部完成后播放柔和提示音提醒人工复核提交。
 
-### 3. 🔄 自动换源与批量修改助手（完整参考对比表 · 逐首独立更正 · 并行安全填表）
+### 3. 🔄 自动换源与批量修改助手（完整参考对比表 · 调曲序分碟 · 逐首独立更正 · 重复报重）
 
-- **与上传助手一致的完整参考对比表（绿/黄差异高亮）**：完整列举七平台参考源表格与当前网易云专辑基准行，各字段按与当前曲库对比结果自动标色（🟢 一致或仅大小写/格式差异，🟡 存在实质差异），支持单格点「选」混搭或整行「全选用」；并支持与上传助手通过 JSON 备份互通设置与艺人记忆库。
+- **与上传助手一致的完整参考对比表（绿/黄差异高亮）**：完整列举七平台参考源表格与当前网易云专辑基准行，各字段按与当前曲库对比结果自动标色（🟢 一致或仅大小写/格式差异，🟡 存在实质差异），支持单格点「选」混搭或整行「全选用」（单源单链接，不误堆多条）；并支持与上传助手通过 JSON 备份互通设置与艺人记忆库。
 - **本地多余音频智能检测与询问**：导入本地文件夹后自动优先无损配对、识别疑似命名互换、超 500MB 与不支持格式，遇到多出的本地音频自动弹窗询问是手动指定配对、忽略还是暂留候选池。
-- **精简单曲列表 + 三源对比 + 两级展开独立修订**：主表清爽展示每首单曲名、艺人、是否无损与时长；展开一级抽屉即可在 **网易云原内容 / 选用参考资料 / 格式清洗后的本地内嵌信息** 间一键点选单曲名、艺人并核对只读时长，独立配置语种、副标题、翻译名与本首修订说明，低频字段（发行时间 / 原翻唱 / 词曲编）收纳在二级展开中。
-- **可自定义拼贴的修订模板系统**：支持在设置中自由编辑【换源模板】、【艺人关联模板】、【更正信息模板】（`{items}` 自动拼贴多个条目，如 `更换为无损音质，正确关联艺人，更正为正确曲目名称、专辑名称、艺人名称`），并可选写入「补充备注」或追加在「资料来源」链接后面。
+- **拖拽调曲序 & 悬停分碟（与上传助手同款体验）**：支持拖动左侧 `⋮⋮` 调整曲目顺序、鼠标移至两首曲目之间横线一键「分碟 / 取消分碟」或按参考资料一键对齐曲序与分碟，填入专辑页时自动操作添加/删除光盘、调整歌曲盘符与拖拽排序。
+- **精简单曲列表 + 三源对比 + 两级展开独立修订**：主表清爽展示每首单曲名（附 `网易云原名 / 参考单曲名 / 内嵌单曲名` 差异标签）、单曲艺人（自动标出参考/内嵌艺人差异）、音质与 `版权库 / 用户上传` 状态及配对音频；展开一级抽屉即可在三源间一键选用单曲名与艺人、核对只读时长，独立配置语种/副标题/翻译名与本首修订说明，低频字段收纳在二级展开中。
+- **可自定义拼贴的修订模板系统**：支持在设置中自由编辑【换源模板】、【封面模板（更换为高清封面）】、【曲序模板（更正为正确曲序）】、【艺人关联模板】、【更正信息模板】（`{items}` 自动拼贴多个条目），并可选写入「补充备注」或追加在「资料来源」链接后面。
+- **重复专辑自动检测与一键报重填表**：打开工作台自动检测网易云站内是否存在重复专辑并给出对比详情，一键跳转「重复专辑报错」页自动填入单条或多条冲突专辑链接与备注，停在「提交审核」前供确认；直接访问报重页时也可一键唤起检测并填表。
 - **多标签并行安全填表（绝不自动提交）**：一键并行打开所有选中单曲修改页，各自独立填入资料与修订说明并立即触发后台音频上传，随后**自动解锁并滚动定位到「提交审核」按钮前**，浏览器标签页标题实时同步 `⬆️上传进度 → 🟡待提交 → ✅已提交`，你只需逐页核对后手动提交。
 
 ---
