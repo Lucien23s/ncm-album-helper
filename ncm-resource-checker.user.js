@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.4
+// @version      1.2.5
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -617,19 +617,20 @@
     }
 
     let year = "";
-    const pubNode = document.querySelector('[itemprop="datePublished"]');
-    if (pubNode) {
-      const rawDate = pubNode.getAttribute("content") || pubNode.getAttribute("datetime") || pubNode.textContent || "";
-      year = Core.formatPublishDate(rawDate);
+    // Strictly prioritize the primary "Released" row inside .album_info (NEVER global [itemprop="datePublished"], which can hit user reviews/comments!)
+    for (const tr of infoRows) {
+      const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "").trim();
+      if (/^Released$/i.test(th) || /Released/i.test(th)) {
+        const td = String((tr.querySelector("td") && tr.querySelector("td").textContent) || "");
+        const parsed = Core.formatPublishDate(td);
+        if (parsed) { year = parsed; break; }
+      }
     }
     if (!year) {
-      for (const tr of infoRows) {
-        const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "");
-        if (/Released/i.test(th)) {
-          const td = String((tr.querySelector("td") && tr.querySelector("td").textContent) || "");
-          const parsed = Core.formatPublishDate(td);
-          if (parsed) { year = parsed; break; }
-        }
+      const pubNode = document.querySelector('.album_info [itemprop="datePublished"], .section_main_info [itemprop="datePublished"]');
+      if (pubNode) {
+        const rawDate = pubNode.getAttribute("content") || pubNode.getAttribute("datetime") || pubNode.textContent || "";
+        year = Core.formatPublishDate(rawDate);
       }
     }
 
