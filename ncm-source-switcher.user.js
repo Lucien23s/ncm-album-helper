@@ -40,7 +40,7 @@
 // @connect      music.163.com
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.2
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js

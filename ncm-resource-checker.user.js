@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐资源检测助手 (NCM Resource Checker)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.2.3
+// @version      1.2.4
 // @description  在 Discogs / RateYourMusic / Bandcamp / Spotify / AOTY 专辑页一键检测网易云音乐收录状态、可听权限、音质与曲目对照，支持直连客户端播放、收藏专辑/关注艺人/加入歌单与一键跳转换源
 // @author       Lucien23s
 // @match        https://www.discogs.com/*release/*
@@ -25,7 +25,7 @@
 // @connect      api.discogs.com
 // @connect      musicbrainz.org
 // @connect      raw.githubusercontent.com
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js
 // ==/UserScript==
@@ -84,7 +84,7 @@
   const CHECKER_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.2.3";
+      : "1.2.4";
   const CHECKER_UPDATE_URL = "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js";
   const SETTINGS_KEY = "ncm_resource_checker_settings_v1";
   const UPDATE_CACHE_KEY = "ncm_resource_checker_update_cache_v1";
@@ -485,8 +485,8 @@
 
     if (!year) {
       const bodyText = String((document.querySelector('[class*="info_"], .profile') || {}).textContent || "");
-      const m = bodyText.match(/(?:Released|Year)\s*:?\s*[^\n]*?\b(19\d{2}|20\d{2})\b/i);
-      if (m) year = m[1];
+      const m = bodyText.match(/(?:Released|Year)\s*:?\s*([^\n]{4,36})/i);
+      if (m) year = Core.formatPublishDate(m[1]) || (m[1].match(/\b(19\d{2}|20\d{2})\b/) || ["", ""])[1];
     }
 
     const creditArtists = extractDomCreditArtists(
@@ -620,16 +620,15 @@
     const pubNode = document.querySelector('[itemprop="datePublished"]');
     if (pubNode) {
       const rawDate = pubNode.getAttribute("content") || pubNode.getAttribute("datetime") || pubNode.textContent || "";
-      const m = String(rawDate).match(/\b(19\d{2}|20\d{2})\b/);
-      if (m) year = m[1];
+      year = Core.formatPublishDate(rawDate);
     }
     if (!year) {
       for (const tr of infoRows) {
         const th = String((tr.querySelector("th") && tr.querySelector("th").textContent) || "");
         if (/Released/i.test(th)) {
           const td = String((tr.querySelector("td") && tr.querySelector("td").textContent) || "");
-          const m = td.match(/\b(19\d{2}|20\d{2})\b/);
-          if (m) { year = m[1]; break; }
+          const parsed = Core.formatPublishDate(td);
+          if (parsed) { year = parsed; break; }
         }
       }
     }
@@ -800,10 +799,16 @@
     });
 
     let year = "";
-    const headerWrap = (h1 && h1.closest("section, header, div")) || document.querySelector("main");
-    if (headerWrap) {
-      const m = String(headerWrap.textContent || "").match(/\b(19\d{2}|20\d{2})\b/);
-      if (m) year = m[1];
+    const copyrightBox = document.querySelector('[data-testid="copyrights"], main [class*="copyright"]');
+    if (copyrightBox) {
+      const fullD = Core.formatPublishDate(copyrightBox.textContent || "");
+      if (fullD && fullD.includes("/")) year = fullD;
+    }
+    if (!year) {
+      const headerWrap = (h1 && h1.closest("section, header, div")) || document.querySelector("main");
+      if (headerWrap) {
+        year = Core.formatPublishDate(headerWrap.textContent || "");
+      }
     }
 
     const tracks = [];
@@ -878,8 +883,7 @@
     const infoRows = Array.from(document.querySelectorAll(".albumTopBox.info .detailRow"));
     const relRow = infoRows.find((r) => /\/\s*release\s*date/i.test(String(r.textContent || "")));
     const dateSrc = (relRow && relRow.textContent) || (ldAlbum && ldAlbum.datePublished) || "";
-    const ym = String(dateSrc).match(/\b(19\d{2}|20\d{2})\b/);
-    if (ym) year = ym[1];
+    year = Core.formatPublishDate(dateSrc);
 
     // Parse tracklist: supports both .trackListTable and plain numbered <ol> below "Track List" heading
     const tracks = [];
@@ -1790,7 +1794,8 @@
     const body = modalShadow.getElementById("rcBody");
     const footActions = modalShadow.getElementById("rcFootActions");
     const srcArtists = (info && info.artists && info.artists.length ? info.artists.join(" / ") : "未知艺人");
-    const srcYear = info && info.year ? ` · ${Core.foldDiacritics(String(info.year)).match(/\d{4}/)?.[0] || info.year}` : "";
+    const srcDateFmt = info && info.year ? Core.formatPublishDate(Core.foldDiacritics(String(info.year))) || String(info.year).trim() : "";
+    const srcYear = srcDateFmt ? ` · ${srcDateFmt}` : "";
     const srcTrackCnt = info && info.tracks ? ` · ${info.tracks.length} 首曲目` : "";
 
     const altAlbHtml =
@@ -1966,6 +1971,8 @@
           ? `<a href="https://music.163.com/#/wiki/album?albumId=${escapeHtml(m.id)}" target="_blank" rel="noopener" class="rc-btn${needsSwitchHint ? " rc-btn-switcher" : ""}" title="前往网易云专辑修改页使用自动换源与批量修改工作台">🛠️ 去换源/改资料</a>`
           : "";
 
+        const ncmReleaseDate =
+          m.publishDate || (m.publishTime ? Core.formatPublishDate(m.publishTime) : "") || (m.year ? String(m.year) : "");
         return `
           <div class="rc-card level-${escapeHtml(m.matchLevel)}">
             <div class="rc-card-main">
@@ -1977,7 +1984,7 @@
                 </div>
                 <div class="rc-card-sub">
                   <span>艺人：<strong>${escapeHtml(m.artists.join(" / ") || "未知")}</strong></span>
-                  ${m.year ? `<span>发行：${m.year}</span>` : ""}
+                  ${ncmReleaseDate ? `<span>发行：${escapeHtml(ncmReleaseDate)}</span>` : ""}
                   ${m.company ? `<span>厂牌：${escapeHtml(m.company)}</span>` : ""}
                   <span>${escapeHtml(trackMatchText)}</span>
                 </div>
