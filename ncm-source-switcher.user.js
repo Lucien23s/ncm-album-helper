@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.4
+// @version      1.4.5
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.4";
+      : "1.4.5";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -897,8 +897,48 @@
     trigger.click();
   }
 
+  const ANT_OPTION_SELECTOR =
+    '.ant-select-item-option, .ant-select-dropdown-menu-item, li[role="option"], [role="option"], [role="menuitem"]';
+
+  function getAntSelectTrigger(selBox) {
+    return (selBox && (selBox.querySelector(".ant-select-selector, .ant-select-selection") || selBox)) || null;
+  }
+
+  function getAntSelectDisplayText(selBox) {
+    if (!selBox) return "";
+    const single = selBox.querySelector(".ant-select-selection-item, .ant-select-selection-selected-value");
+    return single ? String(single.innerText || single.textContent || "").trim() : "";
+  }
+
+  function invokeReactSelectOnChange(selBox, value, expectedPlaceholder = "") {
+    if (!selBox) return false;
+    try {
+      const fiberKey = Object.keys(selBox).find(
+        (k) => k.startsWith("__reactInternalInstance$") || k.startsWith("__reactFiber$")
+      );
+      let fiber = fiberKey ? selBox[fiberKey] : null;
+      for (let depth = 0; depth < 14 && fiber; depth++, fiber = fiber.return) {
+        const props = fiber.memoizedProps || fiber.pendingProps;
+        if (!props || typeof props.onChange !== "function") continue;
+        if (expectedPlaceholder && props.placeholder !== expectedPlaceholder) continue;
+        if (!expectedPlaceholder && !Object.prototype.hasOwnProperty.call(props, "value")) continue;
+        props.onChange(value);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   function safeDismissDropdown() {
-    try { document.body.click(); } catch (_) {}
+    try {
+      const active = document.activeElement;
+      if (active && typeof active.dispatchEvent === "function") {
+        active.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true }));
+      }
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
+      document.body.click();
+    } catch (_) {}
   }
 
   function getFieldContainerByIdOrLabel(fId, labelText) {
@@ -981,19 +1021,23 @@
     return getAntSelectTagItems(selBox).length === 0;
   }
 
-  function findOpenDropdownForSelect(selBox) {
+  function findOpenDropdownForSelect(selBox, opts = {}) {
+    const allowBg = !!(opts.allowHiddenInBg || document.hidden);
+    const ddReady = (dd) =>
+      dd &&
+      !dd.classList.contains("ant-select-dropdown-hidden") &&
+      !dd.classList.contains("ant-slide-up-leave") &&
+      (isElVisible(dd) || allowBg);
     const inp = selBox && selBox.querySelector("input");
     try {
       const ctrlId = inp && (inp.getAttribute("aria-controls") || inp.getAttribute("aria-owns"));
       if (ctrlId) {
         const ctrlEl = document.getElementById(ctrlId);
         const dd = ctrlEl && (ctrlEl.closest(".ant-select-dropdown") || ctrlEl);
-        if (dd && !dd.classList.contains("ant-select-dropdown-hidden") && isElVisible(dd)) return dd;
+        if (ddReady(dd)) return dd;
       }
     } catch (_) {}
-    const dds = Array.from(document.querySelectorAll(".ant-select-dropdown")).filter(
-      (d) => !d.classList.contains("ant-select-dropdown-hidden") && !d.classList.contains("ant-slide-up-leave") && isElVisible(d)
-    );
+    const dds = Array.from(document.querySelectorAll(".ant-select-dropdown")).filter(ddReady);
     return dds[dds.length - 1] || null;
   }
 
@@ -1028,7 +1072,7 @@
     const item = getFieldContainerByIdOrLabel(fId, labelText);
     if (!item || isFieldContainerLocked(item, "select")) return { ok: false, reason: "locked" };
     const selBox = item.querySelector(".ant-select");
-    const trigger = selBox.querySelector(".ant-select-selector") || selBox;
+    const trigger = getAntSelectTrigger(selBox);
     const inp = selBox.querySelector("input");
     if (!inp) return { ok: false, reason: "missing" };
 
@@ -1088,7 +1132,7 @@
     const item = getFieldContainerByIdOrLabel(fId, labelText);
     if (!item || isFieldContainerLocked(item, "select")) return { ok: false, reason: "locked" };
     const selBox = item.querySelector(".ant-select");
-    const trigger = selBox.querySelector(".ant-select-selector") || selBox;
+    const trigger = getAntSelectTrigger(selBox);
     const isMulti = !!(opts.multi || selBox.classList.contains("ant-select-multiple"));
     const isLang = fId === "f-language" || labelText === "语种";
     const targets = Array.isArray(optionTexts) ? optionTexts.filter(Boolean) : [optionTexts].filter(Boolean);
@@ -1150,8 +1194,8 @@
       for (let step = 0; step < maxSteps; step++) {
         const curDd = findOpenDropdownForSelect(selBox) || activeDd;
         const rows = Array.from(
-          curDd.querySelectorAll('.ant-select-tree-node-content-wrapper, .ant-select-item-option, .ant-select-dropdown-menu-item, [role="option"]')
-        ).filter(isElVisible);
+          curDd.querySelectorAll(`.ant-select-tree-node-content-wrapper, ${ANT_OPTION_SELECTOR}`)
+        ).filter((el) => isElVisible(el) || document.hidden);
         hit =
           rows.find((r) => String(r.innerText || "").trim() === optText) ||
           (!opts.strictExact && rows.find((r) => String(r.innerText || "").trim().startsWith(optText + " "))) ||
@@ -1191,7 +1235,7 @@
     const item = getFieldContainerByIdOrLabel(fId, labelText);
     if (!item || isFieldContainerLocked(item, "select")) return { ok: false, reason: "locked" };
     const selBox = item.querySelector(".ant-select");
-    const trigger = selBox.querySelector(".ant-select-selector") || selBox;
+    const trigger = getAntSelectTrigger(selBox);
     const inp = selBox.querySelector("input");
     if (!inp) return { ok: false, reason: "missing" };
 
@@ -1221,7 +1265,7 @@
           const hit = await waitForCondition(() => {
             const dd = findOpenDropdownForSelect(selBox);
             if (!dd) return false;
-            const rows = Array.from(dd.querySelectorAll('.ant-select-item-option, [role="option"]')).filter(isElVisible);
+            const rows = Array.from(dd.querySelectorAll(ANT_OPTION_SELECTOR)).filter((el) => isElVisible(el) || document.hidden);
             const valid = rows.filter((r) => {
               const t = String(r.innerText || "").trim();
               if (!t || /(?:点击直接添加|加载中|暂无数据)/.test(t)) return false;
@@ -1309,7 +1353,8 @@
     const dt = new DtCtor();
     dt.items.add(pageFile);
     fileInput.files = dt.files;
-    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+    const EvCtor = (pw && pw.Event) || Event;
+    fileInput.dispatchEvent(new EvCtor("change", { bubbles: true }));
   }
 
   async function uploadWikiAlbumCover(coverFile, logFn = () => {}) {
@@ -1808,14 +1853,14 @@
     const targetLabel = `Disc ${String(targetDiscNo).padStart(2, "0")}`;
     const selBox = modal.querySelector(".ant-select");
     if (!selBox) return false;
-    const trigger = selBox.querySelector(".ant-select-selector") || selBox;
+    const trigger = getAntSelectTrigger(selBox);
     clickAntTrigger(trigger);
     await sleep(220);
 
     const opt = await waitForCondition(() => {
       const dd = findOpenDropdownForSelect(selBox);
       if (!dd) return false;
-      const items = Array.from(dd.querySelectorAll('.ant-select-item-option, [role="option"]')).filter(isElVisible);
+      const items = Array.from(dd.querySelectorAll(ANT_OPTION_SELECTOR)).filter((el) => isElVisible(el) || document.hidden);
       return items.find((el) => String(el.innerText || "").trim() === targetLabel) ||
         items.find((el) => String(el.innerText || "").includes(targetLabel)) ||
         false;
@@ -2701,12 +2746,21 @@
       await checkAgreementCheckbox();
 
       // Trigger audio upload LAST so it runs asynchronously in background while user already sees the submit button!
+      installNcmAntiStallHooks();
       let uploadBtnRef = null;
+      let audioBoxRef = null;
       let uploadTriggered = false;
       let errsBeforeUpload = new Set();
       if (ch.audio && ch.audio.localFileId) {
         appendLog(`准备触发换源上传：${ch.audio.fileName || "本地音频"}`, 76);
         const audioBox = document.getElementById("audio") || getFieldContainerByIdOrLabel("f-audio", "音频");
+        audioBoxRef = audioBox;
+        const getAudioUploadBtn = () =>
+          audioBox
+            ? Array.from(audioBox.querySelectorAll("button")).find((b) =>
+                /提交正确音频|重新上传|%/.test(String(b.innerText || b.textContent || ""))
+              ) || null
+            : null;
         if (!audioBox) {
           warnings.push("未找到页面音频更换区域");
         } else {
@@ -2721,7 +2775,11 @@
             await sleep(140);
             if (!errRadioInp || !errRadioInp.checked) {
               errRadio.click();
-              await sleep(280);
+              await waitForCondition(() => {
+                const s = audioBox.querySelector(".ant-select");
+                return s && !s.classList.contains("ant-select-disabled");
+              }, 2600, 80);
+              await sleep(140);
             }
             const errOpt =
               Eng.AUDIO_ERROR_OPTIONS.find((o) => o.value === Number(ch.audio.errorType)) ||
@@ -2730,27 +2788,61 @@
             if (!errSel || errSel.classList.contains("ant-select-disabled")) {
               warnings.push("音频错误原因下拉框处于锁定状态（可能已有审核中记录或无换源权限）");
             } else {
-              const trigger = errSel.querySelector(".ant-select-selector") || errSel;
-              clickAntTrigger(trigger);
-              const dd = await waitForCondition(() => findOpenDropdownForSelect(errSel), 2500, 90);
-              if (dd) {
-                const optEl = Array.from(dd.querySelectorAll('.ant-select-item-option, [role="option"]')).find(
-                  (el) => isElVisible(el) && String(el.innerText || "").trim() === errOpt.label
+              const isAudioErrSelected = () => {
+                const curBtn = getAudioUploadBtn();
+                if (curBtn && !curBtn.disabled) return true;
+                return getAntSelectDisplayText(errSel) === errOpt.label;
+              };
+              const findAudioErrOption = () => {
+                const owned = findOpenDropdownForSelect(errSel, { allowHiddenInBg: true });
+                const allOpen = Array.from(document.querySelectorAll(".ant-select-dropdown")).filter(
+                  (d) => !d.classList.contains("ant-select-dropdown-hidden") && !d.classList.contains("ant-slide-up-leave")
                 );
+                const pool = owned ? [owned, ...allOpen.filter((d) => d !== owned)] : allOpen;
+                for (const dd of pool) {
+                  const opts = Array.from(dd.querySelectorAll(ANT_OPTION_SELECTOR));
+                  const hit =
+                    opts.find((el) => isElVisible(el) && String(el.innerText || el.textContent || "").trim() === errOpt.label) ||
+                    opts.find((el) => String(el.innerText || el.textContent || "").trim() === errOpt.label);
+                  if (hit) return hit;
+                }
+                return null;
+              };
+
+              if (!isAudioErrSelected()) {
+                const trigger = getAntSelectTrigger(errSel);
+                clickAntTrigger(trigger);
+                const optEl = await waitForCondition(findAudioErrOption, 2600, 90);
                 if (optEl) {
-                  optEl.click();
-                  await sleep(220);
-                  appendLog(`已选择音频问题类型：${errOpt.label}`, 80);
+                  clickAntTrigger(optEl);
+                  await waitForCondition(isAudioErrSelected, 1600, 80);
                 }
               }
-              safeDismissDropdown();
 
-              uploadBtnRef = Array.from(audioBox.querySelectorAll("button")).find((b) =>
-                /提交正确音频|重新上传|%/.test(b.innerText || "")
-              );
+              // Bulletproof fallback for throttled background tabs where AntD dropdown portal / rAF stalls
+              if (!isAudioErrSelected()) {
+                if (invokeReactSelectOnChange(errSel, errOpt.value, "请选择")) {
+                  await waitForCondition(isAudioErrSelected, 1600, 80);
+                }
+              }
+
+              safeDismissDropdown();
+              try {
+                const selInp = errSel.querySelector("input");
+                if (selInp) selInp.blur();
+              } catch (_) {}
+              await sleep(160);
+
+              if (isAudioErrSelected()) {
+                appendLog(`已选择音频问题类型：${errOpt.label}`, 80);
+              } else {
+                warnings.push(`未能选中音频问题类型「${errOpt.label}」`);
+              }
+
+              uploadBtnRef = getAudioUploadBtn();
               const fileInput = audioBox.querySelector('input[type="file"]');
               if (!fileInput || (uploadBtnRef && uploadBtnRef.disabled)) {
-                warnings.push("音频上传按钮已禁用（该单曲可能禁止换源或正在审核中）");
+                warnings.push("音频上传按钮已禁用（该单曲可能禁止换源、未选中错误原因或正在审核中）");
               } else {
                 appendLog("正在读取本地无损音频文件并开始上传...", 84);
                 const audioFile = await resolveTaskAudioFile(ch.audio.localFileId);
@@ -2832,7 +2924,13 @@
             clearInterval(uploadWatchTimer);
             return;
           }
-          const btnTxt = String(uploadBtnRef.innerText || "").trim();
+          if ((!uploadBtnRef || !uploadBtnRef.isConnected) && audioBoxRef) {
+            uploadBtnRef =
+              Array.from(audioBoxRef.querySelectorAll("button")).find((b) =>
+                /提交正确音频|重新上传|%/.test(String(b.innerText || b.textContent || ""))
+              ) || uploadBtnRef;
+          }
+          const btnTxt = String((uploadBtnRef && uploadBtnRef.innerText) || "").trim();
           if (/重新上传/.test(btnTxt)) {
             clearInterval(uploadWatchTimer);
             batchDbDelete("temp_blobs", `${initialJob.jobId}::${taskIdx}`);
@@ -3210,25 +3308,23 @@
     .field-use-btn.applied:hover { background: #15803d; border-color: #15803d; color: #fff; }
     .field-use-btn.active { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8; }
     .cand-tracks-actions {
-      display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 82px; flex-shrink: 0;
+      display: flex; flex-direction: column; align-items: stretch; gap: 4px; width: 94px; flex-shrink: 0;
     }
     .cand-tracks-actions-top {
       display: flex; align-items: center; justify-content: space-between; gap: 4px;
     }
     .field-use-btn.field-pick-btn { width: 26px; padding: 0; }
     .field-use-btn.field-toggle-btn { width: 52px; padding: 0; }
+    .cand-tracks-actions .field-use-btn.field-toggle-btn { width: 100%; }
     .field-use-btn.field-source-btn { width: 64px; padding: 0; }
-    .field-use-btn.field-ref-btn { width: 100%; padding: 0; }
-    .btn-use-all-fixed { width: 64px !important; height: 24px; padding: 0 !important; justify-content: center; box-sizing: border-box; white-space: nowrap; }
-    .btn-use-all-fixed.applied { background: #16a34a !important; border-color: #16a34a !important; color: #fff !important; }
-    .btn-use-all-fixed.applied:hover { background: #15803d !important; border-color: #15803d !important; color: #fff !important; }
+    .field-use-btn.field-ref-btn { width: 64px; padding: 0; }
     .cand-tracks-row td { background: #f8fafc !important; padding: 10px 12px !important; border-bottom: 1px solid #dbe2ea; }
     .cand-tracks-box { border: 1px solid #dbe2ea; border-radius: 8px; background: #fff; overflow: hidden; }
     .cand-tracks-head {
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
       padding: 7px 10px; background: #f1f5f9; border-bottom: 1px solid #e2e8f0; font-size: 12px; color: #334155; font-weight: 600;
     }
-    .cand-tracks-scroll { max-height: 260px; overflow-y: auto; }
+    .cand-tracks-scroll { overflow-x: auto; }
     .cand-tracks-table { width: 100%; border-collapse: collapse; font-size: 12px; }
     .cand-tracks-table th, .cand-tracks-table td {
       padding: 5px 8px; border-bottom: 1px solid #f1f5f9; border-right: 1px solid #f1f5f9; text-align: left; vertical-align: middle;
@@ -3851,7 +3947,7 @@
                   <div id="refCandLegend" class="cmp-legend hidden">
                     <span><span class="legend-swatch same"></span>绿色「✓」= 与网易云当前资料一致（或仅大小写/格式差异）</span>
                     <span><span class="legend-swatch diff"></span>黄色 = 与网易云当前资料存在差异（点「选」单独采纳）</span>
-                    <span style="color:#64748b;">点击右侧「全选用」可一键套用整份参考资料</span>
+                    <span style="color:#64748b;">「仅作对比」可切换下方单曲三源对比的参考源</span>
                   </div>
                   <div id="refCandTableWrap" class="table-wrap hidden">
                     <table class="data-table">
@@ -3865,7 +3961,6 @@
                           <th style="width:92px;">类型</th>
                           <th class="cand-nowrap">曲目列表</th>
                           <th class="cand-nowrap">链接</th>
-                          <th class="cand-nowrap">操作</th>
                         </tr>
                       </thead>
                       <tbody id="refCandBody"></tbody>
@@ -4031,7 +4126,7 @@
                   </table>
                 </div>
                 <div class="tracks-split-tip">
-                  <span>💡 提示：拖动每行左侧 <strong>⋮⋮</strong> 可调整曲序，将鼠标移至两首曲目之间的横线上可点击「✂ 在此分碟 / 取消分碟」（点击⑥中「填入当前专辑页修改」时自动同步到网易云）</span>
+                  <span>💡 提示：拖动每行左侧 <strong>⋮⋮</strong> 可调整曲序，将鼠标移至两首曲目之间的横线上可点击「✂ 在此分碟 / 取消分碟」（点击⑥中「一键批量自动填表」时自动同步到网易云）</span>
                 </div>
                 <div class="song-table-footer-bar">
                   <div class="row" style="gap:6px;">
@@ -4122,7 +4217,7 @@
                     <label for="edGlobalSourceLinks">默认参考资料链接（选用①中某参考源时自动设为该源单条链接，自动继承到下方专辑及各首单曲）</label>
                     <button type="button" class="btn btn-ghost btn-xs" id="btnPropagateGlobalLinks">同步到全部未自定义单曲</button>
                   </div>
-                  <textarea id="edGlobalSourceLinks" rows="2" placeholder="在 ① 中点击「全选用」或「设为来源」后将自动填入对应参考链接"></textarea>
+                  <textarea id="edGlobalSourceLinks" rows="2" placeholder="在 ① 中点击「设为来源」后将自动填入对应参考链接"></textarea>
                 </div>
 
                 <div class="tpl-box" id="albumRevisionBox" style="margin-bottom:12px;">
@@ -4149,7 +4244,7 @@
 
                 <div class="exec-safe-banner">
                   <strong>🛡️ 并行安全填表（绝不自动提交审核）：</strong>
-                  点击批量启动后，将自动打开所有选中单曲的修改页，各自独立填入对应的信息与修订说明并立即触发后台音频上传；填表完成后自动滚动定位到「提交审核」按钮前并解锁操作。浏览器标签页标题会实时显示 <strong>⬆️上传进度 → 🟡待提交 → ✅已提交</strong>，你只需逐页核对后点击提交审核即可。
+                  点击下方按钮后，若专辑有改动会先填入当前专辑页（无改动则跳过专辑页），随后自动并行打开所有选中单曲的修改页，填入对应信息与修订说明并触发后台音频上传；填表完成后自动滚动定位到「提交审核」按钮前并解锁操作。浏览器标签页标题会实时显示 <strong>⬆️上传进度 → 🟡待提交 → ✅已提交</strong>，你只需逐页核对后点击提交审核即可。
                 </div>
 
                 <div class="row" style="margin-top:14px;justify-content:space-between;">
@@ -4157,8 +4252,7 @@
                     <input type="checkbox" id="chkOpenFirstForeground" /> 启动时将首张单曲页切到前台（其余在后台并行填表）
                   </label>
                   <div class="row">
-                    <button type="button" class="btn btn-dark" id="btnFillAlbumNow">📝 填入当前专辑页修改</button>
-                    <button type="button" class="btn btn-primary" id="btnStartBatchSongs">🚀 批量打开单曲页自动填表 (0 首)</button>
+                    <button type="button" class="btn btn-primary" id="btnStartUnifiedBatch" disabled>🚀 一键批量自动填表（暂无改动）</button>
                   </div>
                 </div>
 
@@ -5211,6 +5305,7 @@
       mark("diffAlbumDesc", "production", !!diff.changes.description);
       syncAlbumRevisionFromDiff(diff, false);
       refreshCandidatePickStates();
+      updateQueueButtons();
     }
 
     function getAlbumCleanContext() {
@@ -5916,11 +6011,32 @@
       return n;
     }
 
+    function hasPendingAlbumChanges() {
+      if (!state.origAlbum) return false;
+      const orderDiff = getTrackOrderDiff();
+      const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap, orderDiff);
+      return !!diff.hasChanges;
+    }
+
     function updateQueueButtons() {
       const n = countQueuedSongs();
+      const hasAlb = hasPendingAlbumChanges();
       $("songQueueCountPill").textContent = `待执行 ${n} 首`;
-      $("btnStartBatchSongs").textContent = `🚀 批量打开单曲页自动填表 (${n} 首)`;
-      $("btnStartBatchSongs").disabled = n === 0;
+      const btn = $("btnStartUnifiedBatch");
+      if (!btn) return;
+      if (hasAlb && n > 0) {
+        btn.textContent = `🚀 一键批量自动填表（专辑改动 + ${n} 首单曲）`;
+        btn.disabled = false;
+      } else if (hasAlb) {
+        btn.textContent = "🚀 一键自动填表（仅当前专辑页）";
+        btn.disabled = false;
+      } else if (n > 0) {
+        btn.textContent = `🚀 一键批量自动填表（${n} 首单曲）`;
+        btn.disabled = false;
+      } else {
+        btn.textContent = "🚀 一键批量自动填表（暂无改动）";
+        btn.disabled = true;
+      }
     }
 
     function hideTrackSplitOverlay() {
@@ -6020,14 +6136,14 @@
         if (d.name.trim() !== s.name.trim()) {
           titleMetaTags.push(`<div class="song-cmp-tag orig"><span class="song-cmp-lbl">网易云原名：</span><span>${escapeHtml(s.name)}</span></div>`);
         }
-        if (refTitle) {
+        if (refTitle && refTitleVsCur === "diff") {
           titleMetaTags.push(
-            `<div class="song-cmp-tag ${refTitleVsCur === "diff" ? "diff" : "same"}"><span class="song-cmp-lbl">参考单曲名：</span><span>${escapeHtml(refTitle)}</span></div>`
+            `<div class="song-cmp-tag diff"><span class="song-cmp-lbl">参考单曲名：</span><span>${escapeHtml(refTitle)}</span></div>`
           );
         }
-        if (locTitle) {
+        if (locTitle && locTitleVsCur === "diff") {
           titleMetaTags.push(
-            `<div class="song-cmp-tag ${locTitleVsCur === "diff" ? "diff" : "same"}"><span class="song-cmp-lbl">内嵌单曲名：</span><span>${escapeHtml(locTitle)}</span></div>`
+            `<div class="song-cmp-tag diff"><span class="song-cmp-lbl">内嵌单曲名：</span><span>${escapeHtml(locTitle)}</span></div>`
           );
         }
 
@@ -6737,11 +6853,9 @@
 
     function computeCandidateAppliedState(c) {
       if (!c) {
-        return { title: false, artists: false, release_date: false, company: false, type: false, tracks: false, url: false, all: false };
+        return { title: false, artists: false, release_date: false, company: false, type: false, tracks: false, url: false };
       }
       const d = state.albumDraft;
-      const orig = state.origAlbum || { name: "", artists: [], publishTime: "", company: "", type: "专辑" };
-      const lk = state.lockedMap || {};
       const normType = Eng.normalizeAlbumType(c.albumType || "专辑");
 
       const titleApplied = !!c.title && String(d.name || "").trim() === String(c.title).trim();
@@ -6801,34 +6915,6 @@
         .filter(Boolean);
       const urlApplied = !!(c.url && curLinks.includes(String(c.url).trim()));
 
-      const coverMatched =
-        !c.coverUrl ||
-        !!lk.img ||
-        state.coverPool.some((x) => x.id === state.selectedCoverId && x.url === c.coverUrl);
-
-      const checks = [];
-      if (c.title && !lk.albumName) {
-        const titleOk = titleApplied || (Eng.compareFieldValue(orig.name, c.title, "text") === "same" && Eng.compareFieldValue(d.name, c.title, "text") === "same");
-        checks.push(titleOk);
-      }
-      if (candArts.length && !lk.artistIds) {
-        const artOk = artistsApplied || (Eng.compareFieldValue(orig.artists, c.artists, "artists") === "same" && Eng.compareFieldValue(d.artists, c.artists, "artists") === "same");
-        checks.push(artOk);
-      }
-      if (c.releaseDate && !lk.publishTime) checks.push(dateApplied);
-      if (c.company && !lk.company) {
-        const compOk = companyApplied || (Eng.compareFieldValue(orig.company, c.company, "text") === "same" && Eng.compareFieldValue(d.company, c.company, "text") === "same");
-        checks.push(compOk);
-      }
-      if (c.albumType && !lk.type) checks.push(typeApplied);
-      if (Array.isArray(c.tracks) && c.tracks.length && state.songs.length) {
-        const origTrkStatus = Eng.compareCandidateTracksWithNcm(baseSongs, c.tracks).status;
-        checks.push(tracksApplied || (origTrkStatus === "same" && Eng.compareCandidateTracksWithNcm(state.songs, c.tracks).status === "same"));
-      }
-      if (c.url) checks.push(urlApplied);
-      if (c.coverUrl && !lk.img) checks.push(coverMatched);
-      const allApplied = checks.length > 0 && checks.every(Boolean);
-
       return {
         title: titleApplied,
         artists: artistsApplied,
@@ -6837,7 +6923,6 @@
         type: typeApplied,
         tracks: tracksApplied,
         url: urlApplied,
-        all: allApplied,
       };
     }
 
@@ -6861,12 +6946,6 @@
             btn.title = isOn ? "已选用此项（修改表单或改选其他源后自动取消）" : btn.dataset.origTitle || "仅选用此字段";
           }
         });
-        const btnAll = tr.querySelector("button[data-use-all]");
-        if (btnAll) {
-          btnAll.classList.toggle("applied", !!applied.all);
-          btnAll.textContent = applied.all ? "✓ 已全选" : "全选用";
-          btnAll.title = applied.all ? "已全选用此参考源（修改任一字段或改选其他源后自动取消）" : "一键选用此参考源全部资料";
-        }
         const btnRef = tr.querySelector("button[data-set-ref]");
         if (btnRef) {
           const isSel = idx === state.selectedRefIdx;
@@ -6929,7 +7008,6 @@
           <td class="cand-nowrap">${escapeHtml(orig.type || "-")}</td>
           <td class="cand-nowrap">${baseTracksCell}</td>
           <td class="cand-center-cell"><a href="https://music.163.com/#/album?id=${escapeHtml(albumId)}" target="_blank" rel="noopener">查看 ↗</a></td>
-          <td class="cand-center-cell"><span style="font-size:11px;color:#0369a1;">当前曲库</span></td>
         </tr>
       `);
       if (baseExpanded && baseSongs.length > 0) {
@@ -6949,7 +7027,7 @@
           .join("");
         rows.push(`
           <tr class="cand-tracks-row">
-            <td colspan="9">
+            <td colspan="8">
               <div class="cand-tracks-box">
                 <div class="cand-tracks-head">
                   <span>🎵 网易云当前页曲目明细（共 ${baseSongs.length} 首）</span>
@@ -6996,10 +7074,10 @@
                <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首名异</div>` : ""}${trkCmpInfo.orderDiffCount > 0 ? `<div style="font-size:10.5px;color:#1d4ed8;">曲序/分碟不同</div>` : ""}</span>
                <div class="cand-tracks-actions">
                  <div class="cand-tracks-actions-top">
-                   <button type="button" class="field-use-btn field-toggle-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
+                   <button type="button" class="field-use-btn field-ref-btn${isSelected ? " active" : ""}" data-set-ref="${idx}" title="${isSelected ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）" : "不覆盖表单，仅切换为下方单曲三源对比的参考源"}">${isSelected ? "✓ 对比中" : "仅作对比"}</button>
                    ${tracksUseOrCheck}
                  </div>
-                 <button type="button" class="field-use-btn field-ref-btn${isSelected ? " active" : ""}" data-set-ref="${idx}" title="${isSelected ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）" : "不覆盖表单，仅切换为下方单曲三源对比的参考源"}">${isSelected ? "✓ 对比中" : "仅作对比"}</button>
+                 <button type="button" class="field-use-btn field-toggle-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
                </div>
              </div>`
           : `<span style="color:#94a3b8;">0 首</span>`;
@@ -7020,11 +7098,6 @@
             <td class="cand-nowrap ${cmpCls(typeCmp)}">${cellWithUse(escapeHtml(normType), "type", typeCmp, applied.type, !!c.albumType, "仅选用此专辑类型", true)}</td>
             <td class="cand-nowrap ${cmpCls(trkCmpInfo.status)}">${tracksCellHtml}</td>
             <td class="cand-nowrap cand-center-cell">${linkCellHtml}</td>
-            <td class="cand-nowrap cand-center-cell">
-              <div class="cand-link-stack">
-                <button type="button" class="btn btn-primary btn-xs btn-use-all-fixed${applied.all ? " applied" : ""}" data-use-all="${idx}" title="${applied.all ? "已全选用此参考源（修改任一字段或改选其他源后自动取消）" : "一键选用此参考源全部资料"}">${applied.all ? "✓ 已全选" : "全选用"}</button>
-              </div>
-            </td>
           </tr>
         `);
 
@@ -7047,11 +7120,10 @@
             .join("");
           rows.push(`
             <tr class="cand-tracks-row">
-              <td colspan="9">
+              <td colspan="8">
                 <div class="cand-tracks-box">
                   <div class="cand-tracks-head">
                     <span>🎵 ${escapeHtml(c.platform)} 曲目明细对比（共 ${trackCount} 首 · 与网易云一致 ${trkCmpInfo.sameCount} 首 · 存在差异 ${trkCmpInfo.diffCount} 首）</span>
-                    <button type="button" class="btn btn-secondary btn-xs" data-set-ref="${idx}">设为单曲三源对比参考源</button>
                   </div>
                   <div class="cand-tracks-scroll">
                     <table class="cand-tracks-table">
@@ -7097,14 +7169,6 @@
           state.selectedRefIdx = Number(btn.dataset.setRef);
           renderCandidates();
           renderSongTable();
-        });
-      });
-      body.querySelectorAll("button[data-use-all]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const idx = Number(btn.dataset.useAll);
-          state.selectedRefIdx = idx;
-          applyCandidate(idx, { album: true, artists: true, tracks: true, cover: true, url: true });
-          renderCandidates();
         });
       });
     }
@@ -7400,16 +7464,16 @@
     // =========================================================================
     // 6G. Album Page Autofill & Parallel Non-Blocking Cross-Tab Launcher
     // =========================================================================
-    async function runAlbumPageAutofill() {
+    async function runAlbumPageAutofill(opts = {}) {
       if (!validateAlbumDateUi()) {
         $("edAlbumDate").scrollIntoView({ block: "center" });
-        return;
+        return false;
       }
       const orderDiff = getTrackOrderDiff();
       const diff = Eng.computeAlbumEditDiff(state.origAlbum, state.albumDraft, state.lockedMap, orderDiff);
       if (!diff.hasChanges) {
         logBatch("当前专辑信息未检测到任何修改项，无需在专辑页填表。");
-        return;
+        return true;
       }
       const ch = diff.changes;
       $("swOverlay").classList.add("hidden");
@@ -7475,13 +7539,31 @@
         setTimeout(() => scrollToSubmitReviewButton(null, uiWin, uiDoc), 400);
         setAlbumTabState("🟡专辑待提交");
         logBatch("✅ 当前专辑页已填表完成！已滚动定位到【提交审核】前，请核对后手动提交。");
-        playDoneBeep();
+        if (!opts.quietBeep) playDoneBeep();
+        return true;
       } catch (e) {
         setAlbumTabState("❌专辑异常");
         logBatch(`❌ 专辑页填表异常：${e.message}`);
+        return false;
       } finally {
         shield.setActive(false);
         activeLogFn = null;
+      }
+    }
+
+    async function runUnifiedBatchAutofill() {
+      const hasAlb = hasPendingAlbumChanges();
+      const songCount = countQueuedSongs();
+      if (!hasAlb && songCount === 0) {
+        logBatch("当前专辑与单曲均无待执行的修改项。");
+        return;
+      }
+      if (hasAlb) {
+        const ok = await runAlbumPageAutofill({ quietBeep: songCount > 0 });
+        if (!ok) return;
+      }
+      if (songCount > 0) {
+        await startBatchForSongs(null);
       }
     }
 
@@ -7672,7 +7754,15 @@
                 name: lf.name,
                 type: (lf.file && lf.file.type) || "",
               });
-            } catch (_) {}
+            } catch (_) {
+              try {
+                await batchDbPut("files", `${jobId}::${lf.id}`, {
+                  file: lf.file || null,
+                  name: lf.name,
+                  type: (lf.file && lf.file.type) || "",
+                });
+              } catch (__) {}
+            }
           }
         }
         const draft = state.songDrafts.get(t.songId);
@@ -9005,8 +9095,7 @@
       state.settings = saveSettings({ openFirstForeground: !!ev.target.checked });
     });
 
-    $("btnFillAlbumNow").addEventListener("click", runAlbumPageAutofill);
-    $("btnStartBatchSongs").addEventListener("click", () => startBatchForSongs(null));
+    $("btnStartUnifiedBatch").addEventListener("click", runUnifiedBatchAutofill);
     $("btnBatchStop").addEventListener("click", () => {
       clearPendingOpenTimers();
       const job = loadActiveJob();
