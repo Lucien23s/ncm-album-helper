@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.3
+// @version      1.4.4
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.3";
+      : "1.4.4";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -3136,6 +3136,29 @@
     .direct-url-bar { display: flex; gap: 8px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
     .direct-url-bar input { flex: 1; min-width: 240px; }
     .status-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .search-status-msg {
+      margin-top: 8px; font-size: 12px; color: #475569; line-height: 1.45; min-height: 0;
+    }
+    .search-status-msg:empty { margin-top: 0; display: none; }
+    .search-progress-wrap {
+      margin-top: 6px; display: flex; align-items: center; gap: 10px;
+    }
+    .search-progress-track {
+      flex: 1; height: 7px; border-radius: 999px; background: #e2e8f0; overflow: hidden; position: relative;
+    }
+    .search-progress-bar {
+      height: 100%; width: 0%; border-radius: 999px;
+      background: linear-gradient(90deg, #2563eb, #38bdf8, #2563eb);
+      background-size: 200% 100%;
+      transition: width 0.28s ease;
+    }
+    .search-progress-bar.running { animation: swSearchShimmer 1.4s linear infinite; }
+    .search-progress-bar.done { background: #16a34a; animation: none; }
+    @keyframes swSearchShimmer { 0% { background-position: 200% 0; } 100% { background-position: 0% 0; } }
+    .search-progress-pct {
+      font-size: 11.5px; font-weight: 700; color: #2563eb; min-width: 38px; text-align: right; white-space: nowrap;
+    }
+    .search-progress-pct.done { color: #15803d; }
 
     /* Reference Source Full Comparison Table (Upload Helper Style + Green/Yellow Diff) */
     .table-wrap { margin-top: 10px; overflow-x: auto; border: 1px solid #e5e8f0; border-radius: 8px; background: #fff; }
@@ -3793,9 +3816,7 @@
 
                 <div id="preImportBar" class="pre-import-bar" title="点击选择或直接将本地专辑文件夹拖拽至工作台导入">
                   <input type="file" id="fallbackDirInput" webkitdirectory multiple class="hidden" />
-                  <input type="file" id="fallbackFilesInput" accept=".flac,.wav,.ape,.mp3,.m4a,.ogg,.aiff,.aif,.wv,.jpg,.jpeg,.png" multiple class="hidden" />
                   <button type="button" class="btn btn-primary btn-sm" id="btnPickAudioDir">📁 导入本地音频文件夹</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btnPickAudioFiles">🎵 单独选音频文件</button>
                   <span id="localImportHint" class="pre-import-hint">导入本地音频文件夹（支持直接拖拽至此窗口）后，将自动智能匹配当前专辑各首单曲，并对多余音频智能检测询问</span>
                   <button type="button" class="btn btn-ghost btn-xs hidden" id="btnClearLocalAudio">✕ 清空本地音频</button>
                 </div>
@@ -3820,6 +3841,11 @@
                   <div class="direct-url-bar">
                     <input type="text" id="refDirectUrl" placeholder="（可选）直接粘贴 Discogs / Bandcamp / Spotify / Apple Music / Deezer / YouTube Music / MusicBrainz 专辑页链接" />
                     <button type="button" class="btn btn-secondary btn-sm" id="btnParseRefUrl" style="height:36px;">🔗 解析专辑直链</button>
+                  </div>
+                  <div id="refSearchStatus" class="search-status-msg"></div>
+                  <div id="refSearchProgressWrap" class="search-progress-wrap hidden">
+                    <div class="search-progress-track"><div id="refSearchProgressBar" class="search-progress-bar"></div></div>
+                    <span id="refSearchProgressPct" class="search-progress-pct">0%</span>
                   </div>
                   <div class="status-strip" id="refStatusStrip"></div>
                   <div id="refCandLegend" class="cmp-legend hidden">
@@ -8417,39 +8443,146 @@
       $("btnToggleAlbumCard").textContent = hidden ? "展开" : "收起";
     });
 
+    function setRefSearchProgress(pct, phase = "running") {
+      const wrap = $("refSearchProgressWrap");
+      const bar = $("refSearchProgressBar");
+      const pctEl = $("refSearchProgressPct");
+      if (!wrap || !bar || !pctEl) return;
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+      wrap.classList.remove("hidden");
+      bar.style.width = `${clamped}%`;
+      bar.classList.toggle("running", phase === "running");
+      bar.classList.toggle("done", phase === "done");
+      pctEl.classList.toggle("done", phase === "done");
+      pctEl.textContent = `${clamped}%`;
+    }
+
+    function hideRefSearchProgress() {
+      const wrap = $("refSearchProgressWrap");
+      const bar = $("refSearchProgressBar");
+      const pctEl = $("refSearchProgressPct");
+      if (wrap) wrap.classList.add("hidden");
+      if (bar) {
+        bar.style.width = "0%";
+        bar.classList.remove("running", "done");
+      }
+      if (pctEl) {
+        pctEl.textContent = "0%";
+        pctEl.classList.remove("done");
+      }
+    }
+
+    const ALL_REF_PLATFORMS = ["Discogs", "Bandcamp", "Apple Music", "Deezer", "Spotify", "YouTube Music", "MusicBrainz"];
+    let refSearchSeq = 0;
+
+    const renderRefStatusPills = (liveStatuses) => {
+      $("refStatusStrip").innerHTML = ALL_REF_PLATFORMS.map((plat) => {
+        const x = liveStatuses.get(plat) || { platform: plat, status: "loading", count: 0, note: "" };
+        if (x.status === "loading") {
+          return `<span class="pill blue">${escapeHtml(x.platform)} · 检索中</span>`;
+        }
+        const cls = x.status === "ok" ? "green" : x.status === "error" ? "red" : x.status === "skipped" ? "amber" : "";
+        const txt = x.status === "ok" ? `${x.platform} (${x.count})` : `${x.platform}${x.note ? `·${x.note}` : ""}`;
+        return `<span class="pill ${cls}">${escapeHtml(txt)}</span>`;
+      }).join("");
+    };
+
     const doRefSearch = async () => {
       const album = String($("refSearchAlbum").value || "").trim();
       const artist = String($("refSearchArtist").value || "").trim();
       if (!album) return;
+      const seq = ++refSearchSeq;
+      const startedAt = Date.now();
       const btn = $("btnRunRefSearch");
       btn.disabled = true;
       btn.textContent = "检索中...";
-      $("refStatusStrip").innerHTML = `<span class="pill blue">正在并发检索 7 个音乐资料库...</span>`;
-      const liveStatuses = new Map();
-      try {
-        const res = await metaClient.searchAllPlatforms(album, artist, state.settings, (st) => {
-          liveStatuses.set(st.platform, st);
-          $("refStatusStrip").innerHTML = Array.from(liveStatuses.values())
-            .map((x) => {
-              const cls = x.status === "ok" ? "green" : x.status === "error" ? "red" : x.status === "skipped" ? "amber" : "";
-              const txt = x.status === "ok" ? `${x.platform} (${x.count})` : `${x.platform}${x.note ? `·${x.note}` : ""}`;
-              return `<span class="pill ${cls}">${escapeHtml(txt)}</span>`;
-            })
-            .join("");
+
+      const totalPlatforms = ALL_REF_PLATFORMS.length;
+      const liveStatuses = new Map(ALL_REF_PLATFORMS.map((p) => [p, { platform: p, status: "loading", count: 0, note: "" }]));
+      const runningItems = [];
+      let doneCount = 0;
+
+      const prio = Array.isArray(state.settings.sourcePriority) && state.settings.sourcePriority.length
+        ? state.settings.sourcePriority
+        : Eng.DEFAULT_PLATFORM_PRIORITY;
+      const prioRank = (p) => {
+        const idx = prio.indexOf(p);
+        return idx >= 0 ? idx : 99;
+      };
+      const sortCandidates = (list) =>
+        list.slice().sort((a, b) => {
+          const diff = (b.matchScore || 0) - (a.matchScore || 0);
+          if (Math.abs(diff) > 0.08) return diff;
+          return prioRank(a.platform) - prioRank(b.platform);
         });
+
+      $("refSearchStatus").textContent = "正在并发检索 Discogs、Bandcamp、Apple Music、Deezer、Spotify、YouTube Music、MusicBrainz...";
+      setRefSearchProgress(8, "running");
+      renderRefStatusPills(liveStatuses);
+
+      try {
+        const res = await metaClient.searchAllPlatforms(album, artist, state.settings, (st, items) => {
+          if (seq !== refSearchSeq) return;
+          liveStatuses.set(st.platform, st);
+          doneCount += 1;
+          if (Array.isArray(items) && items.length) {
+            runningItems.push(...items);
+            const prevRef = state.candidates[state.selectedRefIdx] || null;
+            state.candidates = sortCandidates(runningItems);
+            if (prevRef) {
+              const keptIdx = state.candidates.findIndex((c) => c.url && prevRef.url && c.url === prevRef.url && c.platform === prevRef.platform);
+              state.selectedRefIdx = keptIdx >= 0 ? keptIdx : 0;
+            } else {
+              state.selectedRefIdx = state.candidates.length ? 0 : -1;
+            }
+            items.forEach((c) => {
+              if (c.coverUrl) {
+                addCoverToPool({ id: `cov_${c.platform}_${c.id}`, label: c.platform, url: c.coverUrl, width: c.coverWidth, height: c.coverHeight });
+              }
+            });
+            renderCandidates();
+            renderSongTable();
+          }
+          renderRefStatusPills(liveStatuses);
+          const pct = Math.min(95, Math.round(10 + (doneCount / totalPlatforms) * 85));
+          setRefSearchProgress(pct, "running");
+          const pending = ALL_REF_PLATFORMS.filter((p) => (liveStatuses.get(p) || {}).status === "loading");
+          $("refSearchStatus").textContent = pending.length
+            ? `已完成 ${doneCount}/${totalPlatforms} 个平台（已找到 ${runningItems.length} 条候选），正在等待 ${pending.join("、")}...`
+            : `正在整理合并全平台检索结果（共 ${runningItems.length} 条候选）...`;
+        });
+        if (seq !== refSearchSeq) return;
+
+        const prevRef = state.candidates[state.selectedRefIdx] || null;
         state.candidates = res.candidates;
-        state.selectedRefIdx = res.candidates.length ? 0 : -1;
+        if (prevRef) {
+          const keptIdx = state.candidates.findIndex((c) => c.url && prevRef.url && c.url === prevRef.url && c.platform === prevRef.platform);
+          state.selectedRefIdx = keptIdx >= 0 ? keptIdx : res.candidates.length ? 0 : -1;
+        } else {
+          state.selectedRefIdx = res.candidates.length ? 0 : -1;
+        }
         state.expandedCandTracks.clear();
         res.candidates.forEach((c) => {
           if (c.coverUrl) {
             addCoverToPool({ id: `cov_${c.platform}_${c.id}`, label: c.platform, url: c.coverUrl, width: c.coverWidth, height: c.coverHeight });
           }
         });
+        setRefSearchProgress(100, "done");
+        const elapsedTxt = `（用时 ${((Date.now() - startedAt) / 1000).toFixed(1)}s）`;
+        $("refSearchStatus").textContent = state.candidates.length
+          ? `全平台检索完成，共找到 ${state.candidates.length} 个候选版本${elapsedTxt}。`
+          : `未检索到候选版本${elapsedTxt}，可调整关键词或直接粘贴专辑直链解析。`;
         renderCandidates();
         renderSongTable();
+      } catch (e) {
+        if (seq !== refSearchSeq) return;
+        hideRefSearchProgress();
+        $("refSearchStatus").textContent = `检索失败：${(e && e.message) || "未知错误"}`;
       } finally {
-        btn.disabled = false;
-        btn.textContent = "🔍 检索参考资料";
+        if (seq === refSearchSeq) {
+          btn.disabled = false;
+          btn.textContent = "🔍 检索参考资料";
+        }
       }
     };
     $("btnRunRefSearch").addEventListener("click", doRefSearch);
@@ -8462,6 +8595,8 @@
       const btn = $("btnParseRefUrl");
       btn.disabled = true;
       btn.textContent = "解析中...";
+      $("refSearchStatus").textContent = "正在解析专辑直链...";
+      setRefSearchProgress(35, "running");
       try {
         const item = await metaClient.parseDirectReferenceUrl(url, state.settings);
         item.matchScore = 1;
@@ -8473,8 +8608,12 @@
         setPrimarySourceUrl(item.url || url);
         renderCandidates();
         renderSongTable();
+        setRefSearchProgress(100, "done");
+        $("refSearchStatus").textContent = `已成功解析 ${item.platform} 专辑《${item.title}》（${(item.tracks || []).length} 首）并加入候选列表。`;
         $("refStatusStrip").innerHTML = `<span class="pill green">✅ 直链解析成功：${escapeHtml(item.platform)} · ${escapeHtml(item.title)} (${(item.tracks || []).length} 首)</span>`;
       } catch (e) {
+        hideRefSearchProgress();
+        $("refSearchStatus").textContent = `直链解析失败：${(e && e.message) || "未知错误"}`;
         $("refStatusStrip").innerHTML = `<span class="pill red">❌ ${escapeHtml(e.message)}</span>`;
       } finally {
         btn.disabled = false;
@@ -8484,7 +8623,7 @@
     $("btnParseRefUrl").addEventListener("click", doParseRefUrl);
     $("refDirectUrl").addEventListener("keydown", (e) => { if (e.key === "Enter") doParseRefUrl(); });
 
-    // Local audio pickers
+    // Local audio folder picker
     $("btnPickAudioDir").addEventListener("click", async () => {
       const pickerWin = getPickerWindow();
       if (pickerWin && typeof pickerWin.showDirectoryPicker === "function") {
@@ -8507,15 +8646,6 @@
       const files = Array.from(ev.target.files || []);
       if (!files.length) return;
       await ingestLocalEntries(files.map((f) => ({ file: f, relativePath: f.webkitRelativePath || f.name })), "本地目录");
-    });
-    $("btnPickAudioFiles").addEventListener("click", () => {
-      $("fallbackFilesInput").value = "";
-      $("fallbackFilesInput").click();
-    });
-    $("fallbackFilesInput").addEventListener("change", async (ev) => {
-      const files = Array.from(ev.target.files || []);
-      if (!files.length) return;
-      await ingestLocalEntries(files.map((f) => ({ file: f, relativePath: f.name })));
     });
     $("btnClearLocalAudio").addEventListener("click", () => {
       state.localFiles = [];
