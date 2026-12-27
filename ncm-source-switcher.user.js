@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.1
+// @version      1.4.2
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -41,7 +41,7 @@
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.1
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // ==/UserScript==
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.1";
+      : "1.4.2";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -3177,13 +3177,22 @@
     .cand-link-stack a { color: #2563eb; text-decoration: none; font-size: 12px; font-weight: 600; }
     .cand-link-stack a:hover { text-decoration: underline; }
     .field-use-btn {
-      flex-shrink: 0; padding: 1px 6px; font-size: 11px; line-height: 1.4;
+      display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+      flex-shrink: 0; height: 22px; padding: 0 6px; font-size: 11px; line-height: 1;
       border-radius: 4px; border: 1px solid #cbd5e1; background: rgba(255,255,255,0.88); color: #334155;
-      cursor: pointer; font-weight: 600; font-family: inherit;
+      cursor: pointer; font-weight: 600; font-family: inherit; white-space: nowrap;
     }
     .field-use-btn:hover { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8; }
     .field-use-btn.applied { background: #16a34a; border-color: #16a34a; color: #fff; }
+    .field-use-btn.applied:hover { background: #15803d; border-color: #15803d; color: #fff; }
     .field-use-btn.active { background: #eff6ff; border-color: #60a5fa; color: #1d4ed8; }
+    .field-use-btn.field-pick-btn { width: 26px; padding: 0; }
+    .field-use-btn.field-toggle-btn { width: 52px; padding: 0; }
+    .field-use-btn.field-source-btn { width: 64px; padding: 0; }
+    .field-use-btn.field-ref-btn { width: 64px; padding: 0; }
+    .btn-use-all-fixed { width: 64px !important; height: 24px; padding: 0 !important; justify-content: center; box-sizing: border-box; white-space: nowrap; }
+    .btn-use-all-fixed.applied { background: #16a34a !important; border-color: #16a34a !important; color: #fff !important; }
+    .btn-use-all-fixed.applied:hover { background: #15803d !important; border-color: #15803d !important; color: #fff !important; }
     .cand-tracks-row td { background: #f8fafc !important; padding: 10px 12px !important; border-bottom: 1px solid #dbe2ea; }
     .cand-tracks-box { border: 1px solid #dbe2ea; border-radius: 8px; background: #fff; overflow: hidden; }
     .cand-tracks-head {
@@ -3954,7 +3963,6 @@
                     </select>
                   </label>
                   <button type="button" class="btn btn-secondary btn-xs" id="btnBatchLang">🌐 批量设语种</button>
-                  <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshAllTrackTpls">✨ 按各单曲改动重生成全部单曲说明</button>
                 </div>
 
                 <div class="song-table-wrap" id="songTableWrap">
@@ -3997,6 +4005,7 @@
                   <div class="row" style="gap:6px;">
                     <button type="button" class="btn btn-secondary btn-xs" id="btnAlignOrderFromRef" title="按当前选中的参考资料自动调整单曲顺序与分碟（填入专辑页时生效）">💿 按参考源对齐曲序/分碟</button>
                     <button type="button" class="btn btn-ghost btn-xs hidden" id="btnResetTrackOrder">↩ 还原原曲序/分碟</button>
+                    <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshAllTrackTpls" title="根据每首单曲当前的实际改动重新生成其修订说明模板">✨ 按各单曲改动重生成全部单曲说明</button>
                   </div>
                   <div class="row" style="gap:6px;">
                     <button type="button" class="btn btn-secondary btn-xs" id="btnExpandAllSongs">全部展开</button>
@@ -4345,7 +4354,7 @@
                   <label for="setTplTarget">模板内容写入位置</label>
                   <select id="setTplTarget">
                     <option value="notes">写入「补充备注」</option>
-                    <option value="source_after_link">追加在「资料来源」链接后面</option>
+                    <option value="source_after_link">换行追加在「资料来源」链接后面</option>
                   </select>
                 </div>
                 <div class="field">
@@ -4826,6 +4835,7 @@
       if (cov.width && cov.height && !evaluateCoverResolution(cov.width, cov.height).allowed) return;
       state.selectedCoverId = cov.id;
       state.coverMode = mode;
+      refreshCandidatePickStates();
 
       if (cov.isOrig) {
         state.albumDraft.replaceCover = false;
@@ -5168,6 +5178,7 @@
       mark("diffAlbumGenres", "songTags", !!diff.changes.genres);
       mark("diffAlbumDesc", "production", !!diff.changes.description);
       syncAlbumRevisionFromDiff(diff, false);
+      refreshCandidatePickStates();
     }
 
     function getAlbumCleanContext() {
@@ -5932,15 +5943,6 @@
         const diff = Eng.computeSongEditDiff(s, { ...d, localFileName: boundFile ? boundFile.name : "" });
         const st = s.status;
         const qPillClass = !st.playable ? "red" : st.needsUpgrade ? "amber" : "green";
-        const durDiff = boundFile && s.durationSec > 0 && boundFile.durationSec > 0 ? Math.abs(s.durationSec - boundFile.durationSec) : null;
-        const durBadge =
-          durDiff === null
-            ? ""
-            : durDiff <= 3
-            ? `<span class="pill green" style="font-size:10.5px;">Δ${durDiff}s</span>`
-            : durDiff <= 10
-            ? `<span class="pill amber" style="font-size:10.5px;">差${durDiff}s</span>`
-            : `<span class="pill red" style="font-size:10.5px;">⚠️差${durDiff}s</span>`;
 
         const statusBadge =
           d.batchStatus === "submitted"
@@ -6018,28 +6020,34 @@
               .join("")
           : `<span style="color:#94a3b8;">-</span>`;
 
-        const refDurStatus = refDurSec ? Eng.compareFieldValue(s.durationSec, refDurSec, "duration") : "empty";
+        const refDurDiff = s.durationSec > 0 && refDurSec > 0 ? Math.abs(s.durationSec - refDurSec) : null;
+        const locDurDiff = boundFile && s.durationSec > 0 && locDurSec > 0 ? Math.abs(s.durationSec - locDurSec) : null;
+        const refDurStatus = !refDurSec
+          ? "empty"
+          : refDurDiff !== null && refDurDiff > 10
+          ? "warn"
+          : Eng.compareFieldValue(s.durationSec, refDurSec, "duration");
         const locDurStatus = !boundFile || !locDurSec
           ? "empty"
-          : s.durationSec > 0 && Math.abs(s.durationSec - locDurSec) > 10
+          : locDurDiff !== null && locDurDiff > 10
           ? "warn"
           : Eng.compareFieldValue(s.durationSec, locDurSec, "duration");
+        const refDeltaTxt = refDurDiff !== null ? ` Δ${refDurDiff}s` : "";
+        const locDeltaTxt = locDurDiff !== null ? ` Δ${locDurDiff}s` : "";
         const triDurHtml = `
-          <div class="dur-tri-row" title="三源时长对比（网易云当前 / 选用参考源 / 配对本地音频）">
+          <div class="dur-tri-row" title="三源时长对比（参考与本地的 Δ 均为与网易云当前时长的差值）">
             <span class="dur-tri-chip orig">网易云 ${Eng.fmtDuration(s.durationSec)}</span>
-            <span class="dur-tri-chip ${refDurStatus === "same" ? "same" : refDurStatus === "diff" ? "diff" : ""}">参考 ${refDurSec ? Eng.fmtDuration(refDurSec) : "-"}</span>
-            <span class="dur-tri-chip ${locDurStatus === "same" ? "same" : locDurStatus === "diff" ? "diff" : locDurStatus === "warn" ? "warn" : ""}">本地 ${boundFile ? Eng.fmtDuration(locDurSec) : "未配对"}</span>
+            <span class="dur-tri-chip ${refDurStatus === "same" ? "same" : refDurStatus === "diff" ? "diff" : refDurStatus === "warn" ? "warn" : ""}">参考 ${refDurSec ? `${Eng.fmtDuration(refDurSec)}${refDeltaTxt}` : "-"}</span>
+            <span class="dur-tri-chip ${locDurStatus === "same" ? "same" : locDurStatus === "diff" ? "diff" : locDurStatus === "warn" ? "warn" : ""}">本地 ${boundFile ? `${Eng.fmtDuration(locDurSec)}${locDeltaTxt}` : "未配对"}</span>
           </div>
         `;
         const audioSummaryHtml = boundFile
-          ? `<div class="row" style="gap:4px;">
-               <span class="pill ${boundFile.isLossless ? "green" : "amber"}" style="font-size:11px;">🎵 ${escapeHtml(boundFile.format)} ${Eng.fmtDuration(boundFile.durationSec)}</span>
-               ${durBadge}
-               ${boundFile.oversized ? `<span class="pill red" style="font-size:10.5px;">超500M</span>` : ""}
+          ? `<div class="row" style="gap:4px;flex-wrap:nowrap;">
+               <div style="font-size:11.5px;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${escapeHtml(boundFile.name)}">${escapeHtml(boundFile.name)}</div>
+               ${boundFile.oversized ? `<span class="pill red" style="font-size:10px;flex-shrink:0;">超500M</span>` : ""}
              </div>
-             <div style="font-size:11px;color:#64748b;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(boundFile.name)}">${escapeHtml(boundFile.name)}</div>
              ${triDurHtml}`
-          : `<div style="font-size:11px;color:#94a3b8;">未配对本地音频</div>
+          : `<div style="font-size:11.5px;color:#94a3b8;">未配对本地音频</div>
              ${triDurHtml}`;
 
         const curDisc = Math.max(1, parseInt(s.disc || 1, 10) || 1);
@@ -6526,6 +6534,7 @@
           syncTrackRevision(origS, d, false);
           updateQueueButtons();
           refreshFormatNormCard();
+          refreshCandidatePickStates();
         });
         nameInp.addEventListener("blur", () => renderSongTable());
 
@@ -6691,17 +6700,151 @@
 
       updateQueueButtons();
       refreshFormatNormCard();
+      refreshCandidatePickStates();
     }
 
-    function flashUseBtn(btn) {
-      if (!btn) return;
-      const oldTxt = btn.textContent;
-      btn.classList.add("applied");
-      btn.textContent = "✓";
-      setTimeout(() => {
-        btn.classList.remove("applied");
-        btn.textContent = oldTxt;
-      }, 900);
+    function computeCandidateAppliedState(c) {
+      if (!c) {
+        return { title: false, artists: false, release_date: false, company: false, type: false, tracks: false, url: false, all: false };
+      }
+      const d = state.albumDraft;
+      const orig = state.origAlbum || { name: "", artists: [], publishTime: "", company: "", type: "专辑" };
+      const lk = state.lockedMap || {};
+      const normType = Eng.normalizeAlbumType(c.albumType || "专辑");
+
+      const titleApplied = !!c.title && String(d.name || "").trim() === String(c.title).trim();
+
+      const candArts = Eng.splitRawArtistNames(c.artists || []);
+      const draftArts = Array.isArray(d.artists) ? d.artists : [];
+      const artistsApplied =
+        candArts.length > 0 &&
+        draftArts.length === candArts.length &&
+        candArts.every((cn, i) => {
+          const da = draftArts[i];
+          if (!da) return false;
+          const cLow = cn.trim().toLowerCase();
+          return (
+            String(da.name || "").trim().toLowerCase() === cLow ||
+            String(da.ncm_name || "").trim().toLowerCase() === cLow
+          );
+        });
+
+      const dateApplied =
+        !!c.releaseDate &&
+        String(d.publishTime || "").trim() !== "" &&
+        Eng.normalizeDateStr(d.publishTime) === Eng.normalizeDateStr(c.releaseDate);
+
+      const companyApplied = !!c.company && String(d.company || "").trim() === String(c.company).trim();
+
+      const typeApplied = !!c.albumType && String(d.type || "").trim() === normType;
+
+      let tracksApplied = false;
+      const baseSongs = state.origSongs.length ? state.origSongs : state.songs;
+      if (Array.isArray(c.tracks) && c.tracks.length && state.songs.length) {
+        const origTrkCmp = Eng.compareCandidateTracksWithNcm(baseSongs, c.tracks);
+        const aligned = Eng.alignReferenceTracksToNcmSongs(state.songs, c.tracks);
+        let checkedPairs = 0;
+        let allTitlesMatched = true;
+        for (const s of state.songs) {
+          const refT = aligned.get(String(s.songId));
+          if (!refT || !refT.title) continue;
+          checkedPairs++;
+          const sd = state.songDrafts.get(String(s.songId));
+          if (!sd || String(sd.name || "").trim() !== String(refT.title).trim()) {
+            allTitlesMatched = false;
+            break;
+          }
+        }
+        if (origTrkCmp.diffCount === 0 && origTrkCmp.orderDiffCount > 0) {
+          const curTrkCmp = Eng.compareCandidateTracksWithNcm(state.songs, c.tracks);
+          tracksApplied = checkedPairs > 0 && allTitlesMatched && curTrkCmp.orderDiffCount === 0;
+        } else {
+          tracksApplied = checkedPairs > 0 && allTitlesMatched;
+        }
+      }
+
+      const curLinks = String(state.globalSourceLinks || "")
+        .split(/\r?\n/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const urlApplied = !!(c.url && curLinks.includes(String(c.url).trim()));
+
+      const coverMatched =
+        !c.coverUrl ||
+        !!lk.img ||
+        state.coverPool.some((x) => x.id === state.selectedCoverId && x.url === c.coverUrl);
+
+      const checks = [];
+      if (c.title && !lk.albumName) {
+        const titleOk = titleApplied || (Eng.compareFieldValue(orig.name, c.title, "text") === "same" && Eng.compareFieldValue(d.name, c.title, "text") === "same");
+        checks.push(titleOk);
+      }
+      if (candArts.length && !lk.artistIds) {
+        const artOk = artistsApplied || (Eng.compareFieldValue(orig.artists, c.artists, "artists") === "same" && Eng.compareFieldValue(d.artists, c.artists, "artists") === "same");
+        checks.push(artOk);
+      }
+      if (c.releaseDate && !lk.publishTime) checks.push(dateApplied);
+      if (c.company && !lk.company) {
+        const compOk = companyApplied || (Eng.compareFieldValue(orig.company, c.company, "text") === "same" && Eng.compareFieldValue(d.company, c.company, "text") === "same");
+        checks.push(compOk);
+      }
+      if (c.albumType && !lk.type) checks.push(typeApplied);
+      if (Array.isArray(c.tracks) && c.tracks.length && state.songs.length) {
+        const origTrkStatus = Eng.compareCandidateTracksWithNcm(baseSongs, c.tracks).status;
+        checks.push(tracksApplied || (origTrkStatus === "same" && Eng.compareCandidateTracksWithNcm(state.songs, c.tracks).status === "same"));
+      }
+      if (c.url) checks.push(urlApplied);
+      if (c.coverUrl && !lk.img) checks.push(coverMatched);
+      const allApplied = checks.length > 0 && checks.every(Boolean);
+
+      return {
+        title: titleApplied,
+        artists: artistsApplied,
+        release_date: dateApplied,
+        company: companyApplied,
+        type: typeApplied,
+        tracks: tracksApplied,
+        url: urlApplied,
+        all: allApplied,
+      };
+    }
+
+    function refreshCandidatePickStates() {
+      const body = $("refCandBody");
+      if (!body || !state.candidates.length) return;
+      body.querySelectorAll("tr[data-cand-idx]").forEach((tr) => {
+        const idx = Number(tr.dataset.candIdx);
+        const c = state.candidates[idx];
+        if (!c) return;
+        const applied = computeCandidateAppliedState(c);
+        tr.querySelectorAll("button[data-use]").forEach((btn) => {
+          const field = btn.dataset.use;
+          const isOn = !!applied[field];
+          btn.classList.toggle("applied", isOn);
+          if (field === "url") {
+            btn.textContent = isOn ? "✓ 已设" : "设为来源";
+            btn.title = isOn ? "已设为默认参考资料链接（更改链接或改选其他源后自动取消）" : "设为默认参考资料链接（单条替换）";
+          } else {
+            btn.textContent = isOn ? "✓" : "选";
+            btn.title = isOn ? "已选用此项（修改表单或改选其他源后自动取消）" : btn.dataset.origTitle || "仅选用此字段";
+          }
+        });
+        const btnAll = tr.querySelector("button[data-use-all]");
+        if (btnAll) {
+          btnAll.classList.toggle("applied", !!applied.all);
+          btnAll.textContent = applied.all ? "✓ 已全选" : "全选用";
+          btnAll.title = applied.all ? "已全选用此参考源（修改任一字段或改选其他源后自动取消）" : "一键选用此参考源全部资料";
+        }
+        const btnRef = tr.querySelector("button[data-set-ref]");
+        if (btnRef) {
+          const isSel = idx === state.selectedRefIdx;
+          btnRef.classList.toggle("active", isSel);
+          btnRef.textContent = isSel ? "✓ 对比中" : "仅作对比";
+          btnRef.title = isSel
+            ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）"
+            : "不覆盖表单，仅切换为下方单曲三源对比的参考源";
+        }
+      });
     }
 
     function renderCandidates() {
@@ -6724,12 +6867,12 @@
       const orig = state.origAlbum || { name: "", artists: [], publishTime: "", company: "", type: "专辑", songs: [] };
       const origArtText = (orig.artists || []).map((a) => a.name).join(" / ");
       const cmpCls = (st) => (st === "same" ? "cmp-same" : st === "diff" ? "cmp-diff" : "");
-      const cellWithUse = (valHtml, field, cmpStatus, enabled = true, btnText = "选", title = "仅选用此字段", nowrap = false) => {
+      const cellWithUse = (valHtml, field, cmpStatus, isApplied = false, enabled = true, title = "仅选用此字段", nowrap = false) => {
         const rightHtml =
           cmpStatus === "same"
             ? `<span class="cmp-same-check" title="与网易云当前内容一致">✓</span>`
             : enabled
-            ? `<button type="button" class="field-use-btn" data-use="${field}" title="${escapeHtml(title)}">${escapeHtml(btnText)}</button>`
+            ? `<button type="button" class="field-use-btn field-pick-btn${isApplied ? " applied" : ""}" data-use="${field}" data-orig-title="${escapeHtml(title)}" title="${escapeHtml(isApplied ? "已选用此项（修改表单或改选其他源后自动取消）" : title)}">${isApplied ? "✓" : "选"}</button>`
             : "";
         return `<div class="cand-cell${nowrap ? " nowrap" : ""}"><div class="cand-cell-val${nowrap ? " cand-nowrap" : ""}">${valHtml}</div>${rightHtml}</div>`;
       };
@@ -6741,7 +6884,7 @@
       const baseTracksCell = baseSongs.length
         ? `<div class="cand-cell nowrap">
              <span class="cand-cell-val cand-nowrap">${baseSongs.length} 首</span>
-             <button type="button" class="field-use-btn${baseExpanded ? " active" : ""}" data-toggle-ncm-tracks="1">${baseExpanded ? "收起 ▴" : "展开 ▾"}</button>
+             <button type="button" class="field-use-btn field-toggle-btn${baseExpanded ? " active" : ""}" data-toggle-ncm-tracks="1">${baseExpanded ? "收起 ▴" : "展开 ▾"}</button>
            </div>`
         : `<span style="color:#94a3b8;">0 首</span>`;
       rows.push(`
@@ -6802,24 +6945,29 @@
         const dateCmp = Eng.compareFieldValue(orig.publishTime, c.releaseDate, "date");
         const compCmp = Eng.compareFieldValue(orig.company, c.company, "text");
         const typeCmp = Eng.compareFieldValue(orig.type, normType, "type");
-        const trkCmpInfo = Eng.compareCandidateTracksWithNcm(state.songs, c.tracks || []);
+        const trkCmpInfo = Eng.compareCandidateTracksWithNcm(baseSongs, c.tracks || []);
+        const applied = computeCandidateAppliedState(c);
 
         const covBadge = c.coverUrl
           ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.coverUrl)}" data-cover-label="${escapeHtml(c.platform + (c.editionNote ? ` · ${c.editionNote}` : ""))}" title="悬浮查看高清封面">查看封面</span>`
           : "";
+        const tracksUseTitle =
+          trkCmpInfo.diffCount === 0 && trkCmpInfo.orderDiffCount > 0
+            ? "按此参考源对齐曲序与分碟，并设为三源对比参考源"
+            : "将此参考源曲目名覆写到下方单曲草稿，并设为三源对比参考源";
         const tracksUseOrCheck =
           trkCmpInfo.status === "same"
             ? `<span class="cmp-same-check" title="曲目名称与曲序均与网易云一致">✓</span>`
-            : `<button type="button" class="field-use-btn" data-use="tracks" title="选用此参考源曲目名并设为三源对比参考源">选</button>`;
+            : `<button type="button" class="field-use-btn field-pick-btn${applied.tracks ? " applied" : ""}" data-use="tracks" data-orig-title="${escapeHtml(tracksUseTitle)}" title="${escapeHtml(applied.tracks ? "已选用此项（修改单曲或改选其他源后自动取消）" : tracksUseTitle)}">${applied.tracks ? "✓" : "选"}</button>`;
         const tracksCellHtml = trackCount
           ? `<div class="cand-cell nowrap">
                <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首名异</div>` : ""}${trkCmpInfo.orderDiffCount > 0 ? `<div style="font-size:10.5px;color:#1d4ed8;">曲序/分碟不同</div>` : ""}</span>
-               <button type="button" class="field-use-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
+               <button type="button" class="field-use-btn field-toggle-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
                ${tracksUseOrCheck}
              </div>`
           : `<span style="color:#94a3b8;">0 首</span>`;
         const linkCellHtml = c.url
-          ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看 ↗</a><button type="button" class="field-use-btn" data-use="url" title="设为默认参考资料链接（单条替换）">设为来源</button></div>`
+          ? `<div class="cand-link-stack"><a href="${escapeHtml(c.url)}" target="_blank" rel="noopener">查看 ↗</a><button type="button" class="field-use-btn field-source-btn${applied.url ? " applied" : ""}" data-use="url" title="${applied.url ? "已设为默认参考资料链接（更改链接或改选其他源后自动取消）" : "设为默认参考资料链接（单条替换）"}">${applied.url ? "✓ 已设" : "设为来源"}</button></div>`
           : `<span style="color:#94a3b8;">-</span>`;
 
         rows.push(`
@@ -6828,17 +6976,17 @@
               <div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}${isSelected ? `<span class="pill blue" style="font-size:10px;padding:0 6px;">当前对比源</span>` : ""}</div>
               <div style="font-size:11px;color:#64748b;margin-top:2px;">${escapeHtml(c.editionNote || "")}</div>
             </td>
-            <td class="${cmpCls(titleCmp)}">${cellWithUse(escapeHtml(c.title || "-"), "title", titleCmp, !!c.title)}</td>
-            <td class="${cmpCls(artCmp)}">${cellWithUse(escapeHtml((c.artists || []).join(" / ") || "-"), "artists", artCmp, !!(c.artists && c.artists.length))}</td>
-            <td class="cand-nowrap ${cmpCls(dateCmp)}">${cellWithUse(escapeHtml(c.releaseDate || "-"), "release_date", dateCmp, !!c.releaseDate, "选", "仅选用此发行日期", true)}</td>
-            <td class="${cmpCls(compCmp)}">${cellWithUse(escapeHtml(c.company || "-"), "company", compCmp, !!c.company)}</td>
-            <td class="cand-nowrap ${cmpCls(typeCmp)}">${cellWithUse(escapeHtml(normType), "type", typeCmp, !!c.albumType, "选", "仅选用此专辑类型", true)}</td>
+            <td class="${cmpCls(titleCmp)}">${cellWithUse(escapeHtml(c.title || "-"), "title", titleCmp, applied.title, !!c.title)}</td>
+            <td class="${cmpCls(artCmp)}">${cellWithUse(escapeHtml((c.artists || []).join(" / ") || "-"), "artists", artCmp, applied.artists, !!(c.artists && c.artists.length))}</td>
+            <td class="cand-nowrap ${cmpCls(dateCmp)}">${cellWithUse(escapeHtml(c.releaseDate || "-"), "release_date", dateCmp, applied.release_date, !!c.releaseDate, "仅选用此发行日期", true)}</td>
+            <td class="${cmpCls(compCmp)}">${cellWithUse(escapeHtml(c.company || "-"), "company", compCmp, applied.company, !!c.company)}</td>
+            <td class="cand-nowrap ${cmpCls(typeCmp)}">${cellWithUse(escapeHtml(normType), "type", typeCmp, applied.type, !!c.albumType, "仅选用此专辑类型", true)}</td>
             <td class="cand-nowrap ${cmpCls(trkCmpInfo.status)}">${tracksCellHtml}</td>
             <td class="cand-nowrap cand-center-cell">${linkCellHtml}</td>
             <td class="cand-nowrap cand-center-cell">
               <div class="cand-link-stack">
-                <button type="button" class="btn btn-primary btn-xs" data-use-all="${idx}">全选用</button>
-                ${!isSelected ? `<button type="button" class="field-use-btn" data-set-ref="${idx}" title="不直接覆盖表单，仅设为下方单曲三源对比的参考源">仅作对比</button>` : ""}
+                <button type="button" class="btn btn-primary btn-xs btn-use-all-fixed${applied.all ? " applied" : ""}" data-use-all="${idx}" title="${applied.all ? "已全选用此参考源（修改任一字段或改选其他源后自动取消）" : "一键选用此参考源全部资料"}">${applied.all ? "✓ 已全选" : "全选用"}</button>
+                <button type="button" class="field-use-btn field-ref-btn${isSelected ? " active" : ""}" data-set-ref="${idx}" title="${isSelected ? "当前已作为下方单曲三源对比的参考源（仅展示对比，不覆盖表单）" : "不覆盖表单，仅切换为下方单曲三源对比的参考源"}">${isSelected ? "✓ 对比中" : "仅作对比"}</button>
               </div>
             </td>
           </tr>
@@ -6891,7 +7039,7 @@
       body.querySelectorAll("tr[data-cand-idx]").forEach((tr) => {
         const idx = Number(tr.dataset.candIdx);
         tr.querySelectorAll("button[data-use]").forEach((btn) => {
-          btn.addEventListener("click", () => applyCandidateField(idx, btn.dataset.use, btn));
+          btn.addEventListener("click", () => applyCandidateField(idx, btn.dataset.use));
         });
       });
       body.querySelectorAll("button[data-toggle-ncm-tracks]").forEach((btn) => {
@@ -6936,9 +7084,10 @@
         const d = state.songDrafts.get(String(s.songId));
         if (d && !d.customSourceOverride) syncTrackRevision(s, d, false);
       });
+      refreshCandidatePickStates();
     }
 
-    function applyCandidateField(idx, field, btnEl = null) {
+    function applyCandidateField(idx, field) {
       const c = state.candidates[idx];
       if (!c) return;
       if (field === "title" && c.title && !state.lockedMap.albumName) {
@@ -6961,13 +7110,13 @@
         renderAlbumForm();
       } else if (field === "tracks") {
         state.selectedRefIdx = idx;
-        applyCandidate(idx, { tracks: true, url: true });
+        applyCandidate(idx, { tracks: true, url: !state.globalSourceLinks });
         renderCandidates();
       } else if (field === "url" && c.url) {
         setPrimarySourceUrl(c.url);
         renderSongTable();
       }
-      flashUseBtn(btnEl);
+      refreshCandidatePickStates();
     }
 
     function applyCandidate(idx, scope = {}) {
@@ -7000,6 +7149,12 @@
         }
       }
       if (scope.tracks && Array.isArray(c.tracks) && c.tracks.length) {
+        const baseSongs = state.origSongs.length ? state.origSongs : state.songs;
+        const origTrkCmp = Eng.compareCandidateTracksWithNcm(baseSongs, c.tracks);
+        if (origTrkCmp.diffCount === 0 && origTrkCmp.orderDiffCount > 0) {
+          state.songs = Eng.reorderSongsByReferenceTracks(state.songs, c.tracks);
+          updateAlbumDiffBadges();
+        }
         const aligned = Eng.alignReferenceTracksToNcmSongs(state.songs, c.tracks);
         let changed = 0;
         for (const s of state.songs) {
@@ -7018,7 +7173,11 @@
         }
         resetFmtDone("tracks");
         renderSongTable();
-        logBatch(`已从 ${c.platform} 对齐并同步 ${aligned.size} 首曲目名（其中 ${changed} 首与当前网易云不同，已自动勾选）。`);
+        logBatch(
+          origTrkCmp.diffCount === 0 && origTrkCmp.orderDiffCount > 0
+            ? `已按 ${c.platform} 对齐曲序/分碟并同步 ${aligned.size} 首曲目。`
+            : `已从 ${c.platform} 对齐并同步 ${aligned.size} 首曲目名（其中 ${changed} 首与当前网易云不同，已自动勾选）。`
+        );
       }
     }
 
@@ -7945,7 +8104,7 @@
         `<div style="margin-top:3px;"><strong>专辑拼贴示例：</strong>${escapeHtml(albumSample || "（空）")}</div>` +
         `<div class="sub-hint" style="margin-top:4px;">实际写入效果：${
           draftTpl.target === "source_after_link"
-            ? `资料来源 = <code>${escapeHtml(applied.source)}</code>`
+            ? `资料来源 = <code style="white-space:pre-wrap;display:inline-block;vertical-align:top;">${escapeHtml(applied.source)}</code>`
             : `补充备注 = <code>${escapeHtml(applied.notes)}</code>`
         }</div>`;
     }
@@ -8684,6 +8843,7 @@
     $("edGlobalSourceLinks").addEventListener("input", (ev) => {
       state.globalSourceLinks = ev.target.value.trim();
       syncAlbumRevisionFromDiff(null, false);
+      refreshCandidatePickStates();
     });
     $("btnPropagateGlobalLinks").addEventListener("click", () => {
       state.globalSourceLinks = String($("edGlobalSourceLinks").value || "").trim();
@@ -8696,6 +8856,7 @@
         }
       });
       renderSongTable();
+      refreshCandidatePickStates();
       logBatch("已将默认参考资料链接同步到专辑及全部未自定义单曲。");
     });
 
