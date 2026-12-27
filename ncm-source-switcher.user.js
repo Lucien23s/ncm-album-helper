@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.0
+// @version      1.4.1
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -41,7 +41,7 @@
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.1
-// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.0
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-source-engines.js?v=1.3.1
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js
 // ==/UserScript==
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.0";
+      : "1.4.1";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -3639,6 +3639,28 @@
       font-size: 11.5px; color: #64748b; margin-top: 6px;
       display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
     }
+    .song-table-footer-bar {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+      margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #f8fafc; border: 1px solid #e2e8f0;
+    }
+    .cmp-same-check {
+      display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+      width: 20px; height: 20px; border-radius: 999px;
+      background: #dcfce7; color: #15803d; border: 1px solid #86efac;
+      font-size: 11.5px; font-weight: 800; line-height: 1; user-select: none;
+    }
+    .dur-tri-row {
+      display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px;
+    }
+    .dur-tri-chip {
+      display: inline-flex; align-items: center; gap: 2px;
+      padding: 1px 5px; border-radius: 4px; font-size: 10.5px; line-height: 1.35;
+      background: #f1f5f9; color: #475569; border: 1px solid #e2e8f0; white-space: nowrap;
+    }
+    .dur-tri-chip.orig { background: #eff6ff; color: #1d4ed8; border-color: #bfdbfe; }
+    .dur-tri-chip.same { background: #f0fdf4; color: #166534; border-color: #bbf7d0; }
+    .dur-tri-chip.diff { background: #fef9c3; color: #854d0e; border-color: #fde047; font-weight: 600; }
+    .dur-tri-chip.warn { background: #fee2e2; color: #b91c1c; border-color: #fca5a5; font-weight: 700; }
 
     /* Song Row Inline Comparison Tags (Ref Title / Embedded Title / Artist Diffs) */
     .song-cmp-meta {
@@ -3786,9 +3808,9 @@
                   </div>
                   <div class="status-strip" id="refStatusStrip"></div>
                   <div id="refCandLegend" class="cmp-legend hidden">
-                    <span><span class="legend-swatch same"></span>绿色 = 与网易云当前资料一致（或仅大小写/格式差异）</span>
-                    <span><span class="legend-swatch diff"></span>黄色 = 与网易云当前资料存在差异</span>
-                    <span style="color:#64748b;">点击各格「选」可单独选用该项，或点右侧「全选用」</span>
+                    <span><span class="legend-swatch same"></span>绿色「✓」= 与网易云当前资料一致（或仅大小写/格式差异）</span>
+                    <span><span class="legend-swatch diff"></span>黄色 = 与网易云当前资料存在差异（点「选」单独采纳）</span>
+                    <span style="color:#64748b;">点击右侧「全选用」可一键套用整份参考资料</span>
                   </div>
                   <div id="refCandTableWrap" class="table-wrap hidden">
                     <table class="data-table">
@@ -3916,16 +3938,6 @@
                     <h2>③ 单曲列表与逐首独立更正 <span class="pill red" id="songQueueCountPill">待执行 0 首</span></h2>
                     <span class="pill blue hidden" id="trackOrderChangedPill">曲序/分碟已改</span>
                   </div>
-                  <div class="row">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnAlignOrderFromRef" title="按当前选中的参考资料自动调整单曲顺序与分碟（填入专辑页时生效）">💿 按参考源对齐曲序/分碟</button>
-                    <button type="button" class="btn btn-ghost btn-xs hidden" id="btnResetTrackOrder">↩ 还原原曲序/分碟</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnExpandAllSongs">全部展开</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnCollapseAllSongs">全部收起</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelNeedUpgrade">仅勾无音源/非无损</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelMatchedAudio">全勾已匹配音频</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelAllSongs">全选</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelNoneSongs">取消全选</button>
-                  </div>
                 </div>
 
                 <div class="batch-preset-bar">
@@ -3942,7 +3954,6 @@
                     </select>
                   </label>
                   <button type="button" class="btn btn-secondary btn-xs" id="btnBatchLang">🌐 批量设语种</button>
-                  <button type="button" class="btn btn-secondary btn-xs" id="btnBatchSyncDate">📅 同步专辑发行时间</button>
                   <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshAllTrackTpls">✨ 按各单曲改动重生成全部单曲说明</button>
                 </div>
 
@@ -3957,10 +3968,10 @@
                       <col style="width:34px;" />
                       <col style="width:82px;" />
                       <col style="width:25%;" />
-                      <col style="width:19%;" />
-                      <col style="width:136px;" />
-                      <col style="width:19%;" />
-                      <col style="width:110px;" />
+                      <col style="width:18%;" />
+                      <col style="width:132px;" />
+                      <col style="width:21%;" />
+                      <col style="width:106px;" />
                     </colgroup>
                     <thead>
                       <tr>
@@ -3970,7 +3981,7 @@
                         <th>单曲名（含参考 / 内嵌对比）</th>
                         <th>单曲艺人</th>
                         <th>音质 / 状态</th>
-                        <th>时长与音频配对</th>
+                        <th>三源时长与音频配对</th>
                         <th>改动与操作</th>
                       </tr>
                     </thead>
@@ -3981,6 +3992,20 @@
                 </div>
                 <div class="tracks-split-tip">
                   <span>💡 提示：拖动每行左侧 <strong>⋮⋮</strong> 可调整曲序，将鼠标移至两首曲目之间的横线上可点击「✂ 在此分碟 / 取消分碟」（点击⑥中「填入当前专辑页修改」时自动同步到网易云）</span>
+                </div>
+                <div class="song-table-footer-bar">
+                  <div class="row" style="gap:6px;">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnAlignOrderFromRef" title="按当前选中的参考资料自动调整单曲顺序与分碟（填入专辑页时生效）">💿 按参考源对齐曲序/分碟</button>
+                    <button type="button" class="btn btn-ghost btn-xs hidden" id="btnResetTrackOrder">↩ 还原原曲序/分碟</button>
+                  </div>
+                  <div class="row" style="gap:6px;">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnExpandAllSongs">全部展开</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnCollapseAllSongs">全部收起</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelNeedUpgrade">仅勾无音源/非无损</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelMatchedAudio">全勾已匹配音频</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelAllSongs">全选</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnSelNoneSongs">取消全选</button>
+                  </div>
                 </div>
               </section>
 
@@ -4422,6 +4447,7 @@
       candidates: [],
       selectedRefIdx: -1,
       expandedCandTracks: new Set(),
+      ncmBaselineTracksExpanded: false,
       globalSourceLinks: "",
       albumRev: {
         autoSync: true,
@@ -5992,15 +6018,29 @@
               .join("")
           : `<span style="color:#94a3b8;">-</span>`;
 
+        const refDurStatus = refDurSec ? Eng.compareFieldValue(s.durationSec, refDurSec, "duration") : "empty";
+        const locDurStatus = !boundFile || !locDurSec
+          ? "empty"
+          : s.durationSec > 0 && Math.abs(s.durationSec - locDurSec) > 10
+          ? "warn"
+          : Eng.compareFieldValue(s.durationSec, locDurSec, "duration");
+        const triDurHtml = `
+          <div class="dur-tri-row" title="三源时长对比（网易云当前 / 选用参考源 / 配对本地音频）">
+            <span class="dur-tri-chip orig">网易云 ${Eng.fmtDuration(s.durationSec)}</span>
+            <span class="dur-tri-chip ${refDurStatus === "same" ? "same" : refDurStatus === "diff" ? "diff" : ""}">参考 ${refDurSec ? Eng.fmtDuration(refDurSec) : "-"}</span>
+            <span class="dur-tri-chip ${locDurStatus === "same" ? "same" : locDurStatus === "diff" ? "diff" : locDurStatus === "warn" ? "warn" : ""}">本地 ${boundFile ? Eng.fmtDuration(locDurSec) : "未配对"}</span>
+          </div>
+        `;
         const audioSummaryHtml = boundFile
           ? `<div class="row" style="gap:4px;">
                <span class="pill ${boundFile.isLossless ? "green" : "amber"}" style="font-size:11px;">🎵 ${escapeHtml(boundFile.format)} ${Eng.fmtDuration(boundFile.durationSec)}</span>
                ${durBadge}
                ${boundFile.oversized ? `<span class="pill red" style="font-size:10.5px;">超500M</span>` : ""}
              </div>
-             <div style="font-size:11px;color:#64748b;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(boundFile.name)}">${escapeHtml(boundFile.name)}</div>`
-          : `<div style="font-size:12px;color:#475569;font-weight:600;">${Eng.fmtDuration(s.durationSec)}</div>
-             <div style="font-size:11px;color:#94a3b8;">未配对本地音频</div>`;
+             <div style="font-size:11px;color:#64748b;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(boundFile.name)}">${escapeHtml(boundFile.name)}</div>
+             ${triDurHtml}`
+          : `<div style="font-size:11px;color:#94a3b8;">未配对本地音频</div>
+             ${triDurHtml}`;
 
         const curDisc = Math.max(1, parseInt(s.disc || 1, 10) || 1);
         rowsHtml.push(`
@@ -6684,13 +6724,26 @@
       const orig = state.origAlbum || { name: "", artists: [], publishTime: "", company: "", type: "专辑", songs: [] };
       const origArtText = (orig.artists || []).map((a) => a.name).join(" / ");
       const cmpCls = (st) => (st === "same" ? "cmp-same" : st === "diff" ? "cmp-diff" : "");
-      const cellWithUse = (valHtml, field, enabled = true, btnText = "选", title = "仅选用此字段", nowrap = false) =>
-        `<div class="cand-cell${nowrap ? " nowrap" : ""}"><div class="cand-cell-val${nowrap ? " cand-nowrap" : ""}">${valHtml}</div>${
-          enabled ? `<button type="button" class="field-use-btn" data-use="${field}" title="${escapeHtml(title)}">${escapeHtml(btnText)}</button>` : ""
-        }</div>`;
+      const cellWithUse = (valHtml, field, cmpStatus, enabled = true, btnText = "选", title = "仅选用此字段", nowrap = false) => {
+        const rightHtml =
+          cmpStatus === "same"
+            ? `<span class="cmp-same-check" title="与网易云当前内容一致">✓</span>`
+            : enabled
+            ? `<button type="button" class="field-use-btn" data-use="${field}" title="${escapeHtml(title)}">${escapeHtml(btnText)}</button>`
+            : "";
+        return `<div class="cand-cell${nowrap ? " nowrap" : ""}"><div class="cand-cell-val${nowrap ? " cand-nowrap" : ""}">${valHtml}</div>${rightHtml}</div>`;
+      };
 
       const rows = [];
-      // Pinned baseline row showing current NetEase album for instant visual diffing
+      // Pinned baseline row showing current NetEase album with expandable tracklist!
+      const baseSongs = state.origSongs.length ? state.origSongs : state.songs;
+      const baseExpanded = !!state.ncmBaselineTracksExpanded;
+      const baseTracksCell = baseSongs.length
+        ? `<div class="cand-cell nowrap">
+             <span class="cand-cell-val cand-nowrap">${baseSongs.length} 首</span>
+             <button type="button" class="field-use-btn${baseExpanded ? " active" : ""}" data-toggle-ncm-tracks="1">${baseExpanded ? "收起 ▴" : "展开 ▾"}</button>
+           </div>`
+        : `<span style="color:#94a3b8;">0 首</span>`;
       rows.push(`
         <tr class="baseline-row">
           <td><strong>🎵 网易云当前页</strong><div style="font-size:11px;font-weight:500;color:#0369a1;">对照基准</div></td>
@@ -6699,11 +6752,44 @@
           <td class="cand-nowrap">${escapeHtml(orig.publishTime || "-")}</td>
           <td>${escapeHtml(orig.company || "-")}</td>
           <td class="cand-nowrap">${escapeHtml(orig.type || "-")}</td>
-          <td class="cand-nowrap">${state.songs.length} 首</td>
-          <td class="cand-center-cell">-</td>
+          <td class="cand-nowrap">${baseTracksCell}</td>
+          <td class="cand-center-cell"><a href="https://music.163.com/#/album?id=${escapeHtml(albumId)}" target="_blank" rel="noopener">查看 ↗</a></td>
           <td class="cand-center-cell"><span style="font-size:11px;color:#0369a1;">当前曲库</span></td>
         </tr>
       `);
+      if (baseExpanded && baseSongs.length > 0) {
+        const baseSubRows = baseSongs
+          .map((s) => {
+            const st = s.status || {};
+            const qCls = !st.playable ? "red" : st.needsUpgrade ? "amber" : "green";
+            const artTxt = (s.artists || []).map((a) => a.name).join(" / ") || "-";
+            return `<tr>
+              <td class="cand-nowrap">${s.disc || 1}-${String(s.trackNo || 1).padStart(2, "0")}</td>
+              <td>${escapeHtml(artTxt)}</td>
+              <td>${escapeHtml(s.name || "-")}</td>
+              <td class="cand-nowrap"><span class="pill ${qCls}" style="font-size:10.5px;">${escapeHtml(st.qualityLabel || "-")}</span> <span class="pill ${st.isOfficialCopyright ? "blue" : "purple"}" style="font-size:10.5px;">${escapeHtml(st.sourceLabel || "-")}</span></td>
+              <td class="cand-nowrap">${Eng.fmtDuration(s.durationSec)}</td>
+            </tr>`;
+          })
+          .join("");
+        rows.push(`
+          <tr class="cand-tracks-row">
+            <td colspan="9">
+              <div class="cand-tracks-box">
+                <div class="cand-tracks-head">
+                  <span>🎵 网易云当前页曲目明细（共 ${baseSongs.length} 首）</span>
+                </div>
+                <div class="cand-tracks-scroll">
+                  <table class="cand-tracks-table">
+                    <thead><tr><th style="width:68px;">曲序</th><th style="width:24%;">单曲艺人</th><th>单曲名称</th><th style="width:140px;">音质 / 状态</th><th style="width:70px;">时长</th></tr></thead>
+                    <tbody>${baseSubRows}</tbody>
+                  </table>
+                </div>
+              </div>
+            </td>
+          </tr>
+        `);
+      }
 
       state.candidates.forEach((c, idx) => {
         const trackCount = (c.tracks || []).length;
@@ -6721,11 +6807,15 @@
         const covBadge = c.coverUrl
           ? `<span class="cand-cover-badge" data-cover-url="${escapeHtml(c.coverUrl)}" data-cover-label="${escapeHtml(c.platform + (c.editionNote ? ` · ${c.editionNote}` : ""))}" title="悬浮查看高清封面">查看封面</span>`
           : "";
+        const tracksUseOrCheck =
+          trkCmpInfo.status === "same"
+            ? `<span class="cmp-same-check" title="曲目名称与曲序均与网易云一致">✓</span>`
+            : `<button type="button" class="field-use-btn" data-use="tracks" title="选用此参考源曲目名并设为三源对比参考源">选</button>`;
         const tracksCellHtml = trackCount
           ? `<div class="cand-cell nowrap">
                <span class="cand-cell-val cand-nowrap">${trackCount} 首${trkCmpInfo.diffCount > 0 ? `<div style="font-size:10.5px;color:#b45309;">${trkCmpInfo.diffCount} 首名异</div>` : ""}${trkCmpInfo.orderDiffCount > 0 ? `<div style="font-size:10.5px;color:#1d4ed8;">曲序/分碟不同</div>` : ""}</span>
                <button type="button" class="field-use-btn${isExpanded ? " active" : ""}" data-toggle-tracks="${idx}">${isExpanded ? "收起 ▴" : "展开 ▾"}</button>
-               <button type="button" class="field-use-btn" data-use="tracks" title="选用此参考源曲目名并设为三源对比参考源">选</button>
+               ${tracksUseOrCheck}
              </div>`
           : `<span style="color:#94a3b8;">0 首</span>`;
         const linkCellHtml = c.url
@@ -6738,11 +6828,11 @@
               <div class="cand-plat-head"><strong>${escapeHtml(c.platform)}</strong>${covBadge}${isSelected ? `<span class="pill blue" style="font-size:10px;padding:0 6px;">当前对比源</span>` : ""}</div>
               <div style="font-size:11px;color:#64748b;margin-top:2px;">${escapeHtml(c.editionNote || "")}</div>
             </td>
-            <td class="${cmpCls(titleCmp)}">${cellWithUse(escapeHtml(c.title || "-"), "title", !!c.title)}</td>
-            <td class="${cmpCls(artCmp)}">${cellWithUse(escapeHtml((c.artists || []).join(" / ") || "-"), "artists", !!(c.artists && c.artists.length))}</td>
-            <td class="cand-nowrap ${cmpCls(dateCmp)}">${cellWithUse(escapeHtml(c.releaseDate || "-"), "release_date", !!c.releaseDate, "选", "仅选用此发行日期", true)}</td>
-            <td class="${cmpCls(compCmp)}">${cellWithUse(escapeHtml(c.company || "-"), "company", !!c.company)}</td>
-            <td class="cand-nowrap ${cmpCls(typeCmp)}">${cellWithUse(escapeHtml(normType), "type", !!c.albumType, "选", "仅选用此专辑类型", true)}</td>
+            <td class="${cmpCls(titleCmp)}">${cellWithUse(escapeHtml(c.title || "-"), "title", titleCmp, !!c.title)}</td>
+            <td class="${cmpCls(artCmp)}">${cellWithUse(escapeHtml((c.artists || []).join(" / ") || "-"), "artists", artCmp, !!(c.artists && c.artists.length))}</td>
+            <td class="cand-nowrap ${cmpCls(dateCmp)}">${cellWithUse(escapeHtml(c.releaseDate || "-"), "release_date", dateCmp, !!c.releaseDate, "选", "仅选用此发行日期", true)}</td>
+            <td class="${cmpCls(compCmp)}">${cellWithUse(escapeHtml(c.company || "-"), "company", compCmp, !!c.company)}</td>
+            <td class="cand-nowrap ${cmpCls(typeCmp)}">${cellWithUse(escapeHtml(normType), "type", typeCmp, !!c.albumType, "选", "仅选用此专辑类型", true)}</td>
             <td class="cand-nowrap ${cmpCls(trkCmpInfo.status)}">${tracksCellHtml}</td>
             <td class="cand-nowrap cand-center-cell">${linkCellHtml}</td>
             <td class="cand-nowrap cand-center-cell">
@@ -6802,6 +6892,12 @@
         const idx = Number(tr.dataset.candIdx);
         tr.querySelectorAll("button[data-use]").forEach((btn) => {
           btn.addEventListener("click", () => applyCandidateField(idx, btn.dataset.use, btn));
+        });
+      });
+      body.querySelectorAll("button[data-toggle-ncm-tracks]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.ncmBaselineTracksExpanded = !state.ncmBaselineTracksExpanded;
+          renderCandidates();
         });
       });
       body.querySelectorAll("button[data-toggle-tracks]").forEach((btn) => {
@@ -8582,18 +8678,6 @@
       renderSongTable();
     });
     $("btnBatchLang").addEventListener("click", () => openLangModal({ scope: "batch" }, []));
-    $("btnBatchSyncDate").addEventListener("click", () => {
-      const dt = Eng.normalizeDateStr(state.albumDraft.publishTime || (state.origAlbum && state.origAlbum.publishTime) || "");
-      if (!dt) return;
-      state.songs.forEach((s) => {
-        const d = state.songDrafts.get(s.songId);
-        if (d && d.checked) {
-          d.publishTime = dt;
-          syncTrackRevision(s, d, false);
-        }
-      });
-      renderSongTable();
-    });
 
     // Global source link pool & safe parallel execution console
     $("btnOpenTemplateSettings").addEventListener("click", () => openSettingsModal(true));
