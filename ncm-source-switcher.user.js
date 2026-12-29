@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐自动换源与百科批量修改助手 (NCM Source Switcher)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      1.4.5
+// @version      1.4.6
 // @description  在网易云专辑资料修改页提供一站式自动换源与批量修改工作台：完整多平台参考对比表（绿/黄差异高亮）、本地无损音频智能匹配与多余音频询问、拖拽调曲序与悬停分碟、单曲三源对比与二级展开独立修订、可自定义拼贴模板、并行打开单曲页自动填表、重复专辑自动检测与报重填表
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/album*
@@ -52,7 +52,7 @@
   const SCRIPT_VERSION =
     typeof GM_info !== "undefined" && GM_info && GM_info.script && GM_info.script.version
       ? String(GM_info.script.version).trim()
-      : "1.4.5";
+      : "1.4.6";
 
   // Record a lightweight music.163.com cookie beacon so NCM Resource Checker can detect
   // installation without this script ever injecting into external sites like RYM / Discogs.
@@ -2848,6 +2848,10 @@
                 const audioFile = await resolveTaskAudioFile(ch.audio.localFileId);
                 if (!audioFile) {
                   warnings.push("未能读取到本地音频文件，请重新从专辑页导入后重试");
+                } else if (audioFile.size > Eng.MAX_NCM_AUDIO_BYTES) {
+                  warnings.push(`单音频超过网易云 500MB 硬性上限（${Eng.formatBytes(audioFile.size)} > 500 MB），已拦截上传，请先剪切或压缩音频`);
+                } else if (!Eng.ALLOWED_AUDIO_EXT_RE.test(String(audioFile.name || ""))) {
+                  warnings.push(`不支持的音频格式（${audioFile.name}），网易云仅支持 FLAC / WAV / APE / MP3 / M4A`);
                 } else {
                   errsBeforeUpload = new Set(getVisibleAntErrors());
                   injectFileToInput(fileInput, audioFile);
@@ -4364,6 +4368,26 @@
         </div>
       </div>
 
+      <!-- Hard Validation Block Modal (>500MB / Unsupported Audio) -->
+      <div class="modal hidden" id="audioBlockModal">
+        <div class="modal-shell" style="max-width:620px;">
+          <button type="button" class="modal-close-outer" id="closeAudioBlockModal">✕</button>
+          <div class="modal-content">
+            <div class="modal-header">
+              <h3 style="color:#dc2626;">⛔ 无法开始批量换源：存在超 500MB 或不支持的音频</h3>
+            </div>
+            <div id="audioBlockList" style="display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto;"></div>
+            <div class="sub-hint" style="margin-top:10px;">
+              网易云音乐对单首音频有 500MB 硬性上限（且仅支持 FLAC / WAV / APE / MP3 / M4A）。请先剪切或压缩超限音频后重新导入，或取消超限单曲的音频绑定后再执行批量操作。
+            </div>
+            <div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnUnbindBlockedAudio">🧹 一键取消超限单曲的换源绑定</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btnCloseAudioBlockModal">我知道了（返回处理）</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Duplicate Album Auto-Detection & Repeat-Error Autofill Modal -->
       <div class="modal hidden" id="dupAlbumModal">
         <div class="modal-shell" style="max-width:740px;">
@@ -5802,7 +5826,8 @@
         rows.push(`<div class="local-alert-row"><span>⛔ 检测到 ${diag.unsupportedFiles.length} 个网易云不支持的音频格式（${escapeHtml(exts)}），仅支持 FLAC / WAV / APE / MP3 / M4A，请先转码。</span></div>`);
       }
       if (diag.oversizedFiles.length) {
-        rows.push(`<div class="local-alert-row"><span>⛔ 检测到 ${diag.oversizedFiles.length} 个音频超过网易云 500MB 单文件上限：${escapeHtml(diag.oversizedFiles.map((f) => f.name).join("、"))}</span></div>`);
+        const desc = diag.oversizedFiles.map((f) => `${f.name} (${Eng.formatBytes(f.size)})`).join("、");
+        rows.push(`<div class="local-alert-row"><span>⛔ 检测到 ${diag.oversizedFiles.length} 个单音频超过网易云 500MB 硬性上限：${escapeHtml(desc)}，请先剪切或压缩音频后再换源（未处理前禁止上传）。</span></div>`);
       }
       if (state.localCueDetected) {
         rows.push(`<div class="local-alert-row"><span>⚠️ 目录中检测到 .cue 文件且音频数量很少，疑似未分轨的整轨镜像，请先分轨再换源。</span></div>`);
@@ -6192,7 +6217,8 @@
         const audioSummaryHtml = boundFile
           ? `<div class="row" style="gap:4px;flex-wrap:nowrap;">
                <div style="font-size:11.5px;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;" title="${escapeHtml(boundFile.name)}">${escapeHtml(boundFile.name)}</div>
-               ${boundFile.oversized ? `<span class="pill red" style="font-size:10px;flex-shrink:0;">超500M</span>` : ""}
+               ${boundFile.oversized ? `<span class="pill red" style="font-size:10px;flex-shrink:0;" title="单音频超过网易云 500MB 硬性上限，请先剪切或压缩后再换源">超500M · ${Eng.formatBytes(boundFile.size)}</span>` : ""}
+               ${!boundFile.isNcmSupported ? `<span class="pill red" style="font-size:10px;flex-shrink:0;" title="网易云仅支持 FLAC / WAV / APE / MP3 / M4A">不支持格式</span>` : ""}
              </div>
              ${triDurHtml}`
           : `<div style="font-size:11.5px;color:#94a3b8;">未配对本地音频</div>
@@ -6412,6 +6438,8 @@
                       <div class="field">
                         <div class="label-row"><label>更换本地音频（换源）</label></div>
                         <select class="sub-sel-file">${fileOptionsHtml(d.localFileId)}</select>
+                        ${boundFile && boundFile.oversized ? `<div style="margin-top:5px;font-size:11.5px;color:#dc2626;font-weight:600;">⛔ 该音频大小 ${Eng.formatBytes(boundFile.size)} 超过网易云 500MB 硬性上限，请先剪切/压缩音频或改为「-- 不更换音频 --」</div>` : ""}
+                        ${boundFile && !boundFile.isNcmSupported ? `<div style="margin-top:5px;font-size:11.5px;color:#dc2626;font-weight:600;">⛔ 网易云不支持 .${escapeHtml(boundFile.ext || "")} 格式，仅支持 FLAC / WAV / APE / MP3 / M4A</div>` : ""}
                       </div>
                       <div class="field">
                         <div class="label-row"><label>音频问题类型（换源原因）</label></div>
@@ -6735,9 +6763,10 @@
         // Local Audio & Error Reason
         tr.querySelector(".sub-sel-file").addEventListener("change", (ev) => {
           const fid = ev.target.value;
+          const lf = fid ? state.localFileMap.get(fid) : null;
           d.localFileId = fid;
           d.replaceAudio = !!fid;
-          if (fid) d.checked = true;
+          if (fid && lf && !lf.oversized && lf.isNcmSupported) d.checked = true;
           syncTrackRevision(origS, d, false);
           renderDiagBar();
           renderSongTable();
@@ -7396,10 +7425,12 @@
 
       const { matchedCount, unmatchedActiveCount } = autoMatchLocalFilesToSongs({ openModalIfExtra: false });
 
+      const oversizedImportCount = parsed.filter((f) => f.oversized).length;
       $("preImportBar").classList.toggle("active", state.localFiles.length > 0);
       $("btnClearLocalAudio").classList.toggle("hidden", state.localFiles.length === 0);
       $("localImportHint").textContent =
         `${folderLabel ? `已导入「${folderLabel}」：` : "已导入本地文件："}${parsed.length} 个音频，智能匹配 ${matchedCount}/${state.songs.length} 首` +
+        (oversizedImportCount ? `（⛔ 其中 ${oversizedImportCount} 个超过 500MB 上限）` : "") +
         (unmatchedActiveCount ? `（检测到 ${unmatchedActiveCount} 个多出音频，请在弹窗确认处理方式）` : "");
 
       renderDiagBar();
@@ -7551,11 +7582,87 @@
       }
     }
 
+    let lastBlockedAudioItems = [];
+
+    function collectBlockedQueuedAudioSongs(onlySongIds = null) {
+      const targetSongs = onlySongIds
+        ? state.songs.filter((s) => onlySongIds.includes(s.songId))
+        : state.songs.filter((s) => {
+            const d = state.songDrafts.get(s.songId);
+            return d && d.checked;
+          });
+      const blocked = [];
+      for (const s of targetSongs) {
+        const d = state.songDrafts.get(s.songId);
+        if (!d || !d.replaceAudio || !d.localFileId) continue;
+        const lf = state.localFileMap.get(d.localFileId);
+        if (!lf) continue;
+        if (lf.oversized || !lf.isNcmSupported) {
+          blocked.push({
+            songId: s.songId,
+            disc: s.disc || 1,
+            trackNo: s.trackNo || 0,
+            name: s.name,
+            fileName: lf.name,
+            size: lf.size,
+            oversized: !!lf.oversized,
+            unsupported: !lf.isNcmSupported,
+            ext: lf.ext || "",
+          });
+        }
+      }
+      return blocked;
+    }
+
+    function showAudioBlockModal(blockedItems) {
+      lastBlockedAudioItems = blockedItems.slice();
+      const box = $("audioBlockList");
+      if (box) {
+        const oversizedItems = blockedItems.filter((x) => x.oversized);
+        const unsupportedItems = blockedItems.filter((x) => x.unsupported);
+        const parts = [];
+        if (oversizedItems.length) {
+          parts.push(
+            `<div style="padding:10px 12px;border-radius:10px;background:#fef2f2;border:1px solid #fecaca;">` +
+              `<div style="font-weight:700;color:#b91c1c;margin-bottom:6px;">📦 单音频超过 500MB 硬性上限（${oversizedItems.length} 首）</div>` +
+              oversizedItems
+                .map(
+                  (x) =>
+                    `<div style="font-size:12.5px;color:#7f1d1d;margin-top:3px;">• <strong>D${x.disc} #${String(x.trackNo).padStart(2, "0")}《${escapeHtml(x.name)}》</strong>：${escapeHtml(x.fileName)}（<strong>${Eng.formatBytes(x.size)}</strong> &gt; 500 MB，请先剪切或压缩音频）</div>`
+                )
+                .join("") +
+              `</div>`
+          );
+        }
+        if (unsupportedItems.length) {
+          parts.push(
+            `<div style="padding:10px 12px;border-radius:10px;background:#fff7ed;border:1px solid #fed7aa;">` +
+              `<div style="font-weight:700;color:#c2410c;margin-bottom:6px;">🎵 网易云不支持的音频格式（${unsupportedItems.length} 首）</div>` +
+              unsupportedItems
+                .map(
+                  (x) =>
+                    `<div style="font-size:12.5px;color:#9a3412;margin-top:3px;">• <strong>D${x.disc} #${String(x.trackNo).padStart(2, "0")}《${escapeHtml(x.name)}》</strong>：${escapeHtml(x.fileName)}（不支持 .${escapeHtml(x.ext)}）</div>`
+                )
+                .join("") +
+              `</div>`
+          );
+        }
+        box.innerHTML = parts.join("");
+      }
+      logBatch(`⛔ 已拦截批量换源：${blockedItems.length} 首已勾选单曲绑定了超 500MB 或不支持格式的音频，请先处理。`);
+      $("audioBlockModal").classList.remove("hidden");
+    }
+
     async function runUnifiedBatchAutofill() {
       const hasAlb = hasPendingAlbumChanges();
       const songCount = countQueuedSongs();
       if (!hasAlb && songCount === 0) {
         logBatch("当前专辑与单曲均无待执行的修改项。");
+        return;
+      }
+      const blockedAudio = collectBlockedQueuedAudioSongs(null);
+      if (blockedAudio.length) {
+        showAudioBlockModal(blockedAudio);
         return;
       }
       if (hasAlb) {
@@ -7694,6 +7801,12 @@
     }
 
     async function startBatchForSongs(onlySongIds = null) {
+      const blockedAudio = collectBlockedQueuedAudioSongs(onlySongIds);
+      if (blockedAudio.length) {
+        showAudioBlockModal(blockedAudio);
+        return;
+      }
+
       const targetSongs = onlySongIds
         ? state.songs.filter((s) => onlySongIds.includes(s.songId))
         : state.songs.filter((s) => {
@@ -7706,8 +7819,8 @@
         const d = state.songDrafts.get(s.songId);
         if (!d) continue;
         const boundFile = d.localFileId ? state.localFileMap.get(d.localFileId) : null;
-        if (boundFile && boundFile.oversized) {
-          logBatch(`⚠️ 已跳过「${s.name}」：绑定的音频超过网易云 500MB 上限 (${Eng.formatBytes(boundFile.size)})`);
+        if (d.replaceAudio && boundFile && (boundFile.oversized || !boundFile.isNcmSupported)) {
+          logBatch(`⛔ 已拦截「${s.name}」：绑定的音频超过 500MB 上限或格式不支持 (${Eng.formatBytes(boundFile.size)})`);
           continue;
         }
         syncTrackRevision(s, d, false);
@@ -9041,14 +9154,18 @@
     $("btnSelNeedUpgrade").addEventListener("click", () => {
       for (const s of state.songs) {
         const d = state.songDrafts.get(s.songId);
-        if (d) d.checked = !!(s.status.needsUpgrade && d.localFileId);
+        if (!d) continue;
+        const lf = d.localFileId ? state.localFileMap.get(d.localFileId) : null;
+        d.checked = !!(s.status.needsUpgrade && lf && !lf.oversized && lf.isNcmSupported);
       }
       renderSongTable();
     });
     $("btnSelMatchedAudio").addEventListener("click", () => {
       for (const s of state.songs) {
         const d = state.songDrafts.get(s.songId);
-        if (d) d.checked = !!d.localFileId;
+        if (!d) continue;
+        const lf = d.localFileId ? state.localFileMap.get(d.localFileId) : null;
+        d.checked = !!(lf && !lf.oversized && lf.isNcmSupported);
       }
       renderSongTable();
     });
@@ -9176,6 +9293,30 @@
       logBatch(`已打开重复专辑报错页，将自动填入 ${links.length} 条冲突专辑链接与备注。`);
     });
 
+    // Audio Hard Validation Block Modal Wiring
+    const closeAudioBlockModal = () => $("audioBlockModal").classList.add("hidden");
+    $("closeAudioBlockModal").addEventListener("click", closeAudioBlockModal);
+    $("btnCloseAudioBlockModal").addEventListener("click", closeAudioBlockModal);
+    $("btnUnbindBlockedAudio").addEventListener("click", () => {
+      let cleared = 0;
+      for (const item of lastBlockedAudioItems) {
+        const s = state.songs.find((x) => String(x.songId) === String(item.songId));
+        const d = s && state.songDrafts.get(s.songId);
+        if (!d) continue;
+        d.localFileId = "";
+        d.replaceAudio = false;
+        syncTrackRevision(s, d, false);
+        const diff = Eng.computeSongEditDiff(s, { ...d, localFileName: "" });
+        if (!diff.hasChanges) d.checked = false;
+        cleared++;
+      }
+      lastBlockedAudioItems = [];
+      closeAudioBlockModal();
+      renderDiagBar();
+      renderSongTable();
+      if (cleared) logBatch(`🧹 已取消 ${cleared} 首超限/不支持音频单曲的换源绑定。`);
+    });
+
     // Extra Local Audio Inquiry Modal Wiring
     const closeExtraModal = () => $("extraAudioModal").classList.add("hidden");
     $("closeExtraAudioModal").addEventListener("click", closeExtraModal);
@@ -9212,9 +9353,12 @@
             const targetSong = state.songs.find((s) => String(s.songId) === String(choice));
             const targetDraft = targetSong && state.songDrafts.get(targetSong.songId);
             if (targetDraft) {
+              const assignedFile = state.localFileMap.get(fid);
               targetDraft.localFileId = fid;
               targetDraft.replaceAudio = true;
-              targetDraft.checked = true;
+              if (assignedFile && !assignedFile.oversized && assignedFile.isNcmSupported) {
+                targetDraft.checked = true;
+              }
               state.ignoredExtraFileIds.delete(fid);
               syncTrackRevision(targetSong, targetDraft, false);
               assigned++;
@@ -9419,7 +9563,7 @@
     // ESC closes modals cleanly
     const onKeyDown = (ev) => {
       if (ev.key !== "Escape") return;
-      for (const id of ["dupAlbumModal", "extraAudioModal", "subtitlePresetModal", "artistModal", "langModal", "settingsModal"]) {
+      for (const id of ["audioBlockModal", "dupAlbumModal", "extraAudioModal", "subtitlePresetModal", "artistModal", "langModal", "settingsModal"]) {
         if (!$(id).classList.contains("hidden")) {
           $(id).classList.add("hidden");
           return;
