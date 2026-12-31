@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.88
+// @version      2.0.89
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -722,7 +722,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.88";
+  const SCRIPT_VERSION = "2.0.89";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -13647,21 +13647,354 @@
     return getCount() === 0;
   }
 
+  function inspectTrackRowUploadStatus(row) {
+    if (!row) return { status: "unknown", label: "" };
+    const text = String(row.innerText || row.textContent || "");
+    const hasSuccess = text.includes("上传成功");
+    const hasError = text.includes("上传失败") || !!row.querySelector(".ant-progress-status-exception");
+    const hasUploading =
+      text.includes("上传中") ||
+      text.includes("初始化") ||
+      !!row.querySelector(".ant-progress-status-active");
+    const pctEl = row.querySelector(".ant-progress-text");
+    const pctMatch = String((pctEl && pctEl.textContent) || text).match(/(\d{1,3})\s*%/);
+    const pctText = pctMatch ? `${pctMatch[1]}%` : "";
+
+    if (hasSuccess && !hasError && !hasUploading) {
+      return { status: "success", label: "上传成功" };
+    }
+    if (hasError) {
+      return { status: "error", label: pctText ? `上传失败 ${pctText}` : "上传失败" };
+    }
+    if (hasUploading) {
+      return { status: "uploading", label: pctText ? `上传中 ${pctText}` : text.includes("初始化") ? "初始化" : "上传中" };
+    }
+    return { status: "unknown", label: "" };
+  }
+
+  function findVisibleDeleteConfirmBtn() {
+    const dialogs = Array.from(
+      document.querySelectorAll(".ant-modal-confirm, .ant-popover:not(.ant-popover-hidden), .ant-modal, [role='dialog']")
+    ).filter(isElVisible);
+    for (let idx = dialogs.length - 1; idx >= 0; idx--) {
+      const dlg = dialogs[idx];
+      const txt = String(dlg.innerText || dlg.textContent || "");
+      if (!/移除|删除|确定/.test(txt)) continue;
+      const okBtn =
+        dlg.querySelector(
+          ".ant-modal-confirm-btns .ant-btn-primary, .ant-popover-buttons .ant-btn-primary, .ant-modal-footer .ant-btn-primary"
+        ) ||
+        Array.from(dlg.querySelectorAll("button")).find(
+          (b) => isElVisible(b) && /^\s*(确\s*定|确\s*认|删\s*除)\s*$/.test((b.innerText || "").trim())
+        );
+      if (okBtn && isElVisible(okBtn)) return okBtn;
+    }
+    return null;
+  }
+
+  async function clearAllUploadedTracksNative(logFn, shouldAbort = null) {
+    let deletedSongs = 0;
+    const wrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
+    for (let dIdx = wrappers.length; dIdx >= 1; dIdx--) {
+      checkAutofillAbort(shouldAbort);
+      let safety = getDiscRowCount(dIdx) + 3;
+      while (safety-- > 0) {
+        checkAutofillAbort(shouldAbort);
+        const curWrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
+        const table = curWrappers[dIdx - 1];
+        if (!table) break;
+        const rows = Array.from(
+          table.querySelectorAll("tbody tr:not(.ant-table-measure-row):not(.ant-table-placeholder)")
+        );
+        if (!rows.length) break;
+        const beforeCount = rows.length;
+        const targetRow = rows[rows.length - 1];
+        targetRow.scrollIntoView({ block: "center" });
+        await sleep(80);
+        const delBtn = Array.from(targetRow.querySelectorAll("a, button, span")).find(
+          (el) => isElVisible(el) && /^\s*删除\s*$/.test((el.innerText || "").trim())
+        );
+        if (!delBtn) break;
+        delBtn.click();
+        const confirmBtn = await waitForCondition(
+          () => (getDiscRowCount(dIdx) < beforeCount ? "__DELETED__" : findVisibleDeleteConfirmBtn()),
+          2600,
+          90
+        );
+        if (confirmBtn && confirmBtn !== "__DELETED__") {
+          confirmBtn.click();
+          const dropped = await waitForCondition(() => getDiscRowCount(dIdx) < beforeCount, 3200, 100);
+          if (!dropped) break;
+        } else if (confirmBtn !== "__DELETED__") {
+          break;
+        }
+        deletedSongs++;
+        await sleep(120);
+      }
+    }
+
+    // Remove extra empty discs (Disc 02+) so disc layout starts clean
+    let discSafety = 10;
+    while (discSafety-- > 0) {
+      checkAutofillAbort(shouldAbort);
+      const curWrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
+      if (curWrappers.length <= 1) break;
+      const lastDiscIdx = curWrappers.length;
+      if (getDiscRowCount(lastDiscIdx) > 0) break;
+      const delDiscBtns = Array.from(document.querySelectorAll("#songs button, #songs a, #songs span")).filter(
+        (el) => isElVisible(el) && /^\s*删除光盘\s*$/.test((el.innerText || "").trim())
+      );
+      const cleanDelDiscBtns = delDiscBtns.filter((el) => !delDiscBtns.some((other) => other !== el && el.contains(other)));
+      const lastBtn = cleanDelDiscBtns[cleanDelDiscBtns.length - 1];
+      if (!lastBtn) break;
+      lastBtn.scrollIntoView({ block: "center" });
+      lastBtn.click();
+      const confirmBtn = await waitForCondition(
+        () =>
+          document.querySelectorAll("#songs .ant-table-wrapper").length < curWrappers.length
+            ? "__DELETED__"
+            : findVisibleDeleteConfirmBtn(),
+        2400,
+        90
+      );
+      if (confirmBtn && confirmBtn !== "__DELETED__") {
+        confirmBtn.click();
+        const dropped = await waitForCondition(
+          () => document.querySelectorAll("#songs .ant-table-wrapper").length < curWrappers.length,
+          3000,
+          100
+        );
+        if (!dropped) break;
+      } else if (confirmBtn !== "__DELETED__") {
+        break;
+      }
+      await sleep(140);
+    }
+
+    const remainingSongs = Array.from(document.querySelectorAll("#songs .ant-table-wrapper")).reduce(
+      (sum, _, idx) => sum + getDiscRowCount(idx + 1),
+      0
+    );
+    if (deletedSongs > 0) {
+      logFn(`🔁 已清空页面原有曲目：共移除 ${deletedSongs} 首${remainingSongs > 0 ? `（仍有 ${remainingSongs} 首未能自动删除）` : ""}`, 8);
+    }
+    return { deletedSongs, remainingSongs };
+  }
+
+  async function retryStuckAudioNative(payload, onLog, opts = {}) {
+    const log = (msg, pct) => onLog(msg, pct);
+    const shouldAbort = opts && opts.shouldAbort;
+    ensureNcmAntiStallHooks();
+    ncmUploadRetryCount = 0;
+    activeAutofillLogFn = log;
+    try {
+      checkAutofillAbort(shouldAbort);
+      log("正在扫描页面曲目上传状态，查找卡在「上传中 / 初始化」或「上传失败」的音频...", 8);
+
+      const discMap = new Map();
+      const sorted = (payload.tracks || [])
+        .slice()
+        .sort((a, b) => (a.disc - b.disc) || (a.track_number - b.track_number));
+      for (const t of sorted) {
+        if (!t._file) continue;
+        const d = t.disc || 1;
+        if (!discMap.has(d)) discMap.set(d, []);
+        discMap.get(d).push(t);
+      }
+      const discNums = Array.from(discMap.keys()).sort((a, b) => a - b);
+      const wrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
+      if (!wrappers.length) {
+        log("⚠️ 当前页面曲目表为空，未发现可重传的歌曲。请先点击「一键填入当前页面」或「重新填表」。", 100);
+        return { retried: 0, successCount: 0, missingCount: sorted.filter((t) => t._file).length, failed: 0 };
+      }
+
+      const normRowName = (s) =>
+        String(s || "")
+          .replace(/\.[a-z0-9]{2,5}$/i, "")
+          .replace(/[\s\-_—–·.,:;!?'"()\[\]【】（）]/g, "")
+          .toLowerCase();
+
+      const targets = [];
+      let successCount = 0;
+      let missingCount = 0;
+
+      for (let dIdx = 0; dIdx < discNums.length; dIdx++) {
+        const dNum = discNums[dIdx];
+        const tracksWithFile = discMap.get(dNum) || [];
+        const table = wrappers[dIdx];
+        if (!table) {
+          missingCount += tracksWithFile.length;
+          continue;
+        }
+        const rows = Array.from(
+          table.querySelectorAll("tbody tr:not(.ant-table-measure-row):not(.ant-table-placeholder)")
+        );
+        if (rows.length < tracksWithFile.length) {
+          missingCount += tracksWithFile.length - rows.length;
+        }
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          const st = inspectTrackRowUploadStatus(row);
+          if (st.status === "success") {
+            successCount++;
+            continue;
+          }
+          if (st.status !== "error" && st.status !== "uploading") continue;
+
+          // Resolve exact local file for this row (exact index when counts match, else title/filename fallback)
+          let track = null;
+          if (rows.length === tracksWithFile.length) {
+            track = tracksWithFile[i];
+          } else {
+            const cells = row.querySelectorAll("td");
+            const rowTitle = String((cells[1] && (cells[1].innerText || cells[1].textContent)) || "").trim();
+            const normTarget = normRowName(rowTitle);
+            if (normTarget) {
+              track =
+                tracksWithFile.find((t) => normRowName(t.title) === normTarget) ||
+                tracksWithFile.find((t) => normRowName(t._file && t._file.name) === normTarget) ||
+                tracksWithFile.find((t) => normTarget.includes(normRowName(t.title)) && normRowName(t.title).length >= 2) ||
+                null;
+            }
+            if (!track) track = tracksWithFile[i] || null;
+          }
+          targets.push({ discIdx: dIdx + 1, rowIdx: i, row, st, track });
+        }
+      }
+
+      if (!targets.length) {
+        if (missingCount > 0) {
+          log(
+            `⚠️ 未发现卡住/失败的行（已有 ${successCount} 首上传成功），但页面缺少 ${missingCount} 首歌曲。如需按正确曲序补全，请点「🔁 重新填表（清空重传）」。`,
+            100
+          );
+        } else {
+          log(`✅ 全部 ${successCount} 首音频均已显示「上传成功」，未发现卡住或上传失败的曲目。`, 100);
+        }
+        return { retried: 0, successCount, missingCount, failed: 0 };
+      }
+
+      log(`检测到 ${targets.length} 首音频未完成上传（另有 ${successCount} 首已上传成功，保持不动），开始原地重传...`, 20);
+      let retried = 0;
+      let failed = 0;
+
+      for (let idx = 0; idx < targets.length; idx++) {
+        checkAutofillAbort(shouldAbort);
+        const item = targets[idx];
+        const pct = 20 + Math.round((75 * (idx + 1)) / targets.length);
+        const t = item.track;
+        const discTag = `Disc ${String(item.discIdx).padStart(2, "0")}`;
+        const scopeLabel = `${discTag} #${String((t && t.track_number) || item.rowIdx + 1).padStart(2, "0")} ${(t && t.title) || "未知曲目"}`;
+
+        if (!t || !t._file) {
+          failed++;
+          log(`  [跳过] ${scopeLabel}（未匹配到本地音频文件，请手动点击该行「编辑」重传）`, pct);
+          continue;
+        }
+
+        // Re-query current row in case table re-rendered after previous modal save
+        const freshWrappers = Array.from(document.querySelectorAll("#songs .ant-table-wrapper"));
+        const freshTable = freshWrappers[item.discIdx - 1];
+        const freshRows = freshTable
+          ? Array.from(freshTable.querySelectorAll("tbody tr:not(.ant-table-measure-row):not(.ant-table-placeholder)"))
+          : [];
+        const row = freshRows[item.rowIdx] || item.row;
+        if (!row || !row.isConnected) {
+          failed++;
+          log(`  [跳过] ${scopeLabel}（未找到对应曲目行）`, pct);
+          continue;
+        }
+
+        row.scrollIntoView({ block: "center" });
+        await sleep(120);
+        const editBtn = Array.from(row.querySelectorAll("a, span, button")).find(
+          (el) => isElVisible(el) && /^\s*编辑\s*$/.test((el.innerText || "").trim())
+        );
+        if (!editBtn) {
+          failed++;
+          log(`  [跳过] ${scopeLabel}（未找到「编辑」按钮）`, pct);
+          continue;
+        }
+        editBtn.click();
+
+        const findAudioEditModal = () => {
+          const ms = Array.from(document.querySelectorAll(".ant-modal, [role='dialog']")).filter(isElVisible);
+          for (let mIdx = ms.length - 1; mIdx >= 0; mIdx--) {
+            const m = ms[mIdx];
+            const fInp = m.querySelector('#f-audio input[type="file"], input[type="file"][accept*="audio"], input[type="file"]');
+            if (fInp) return { modal: m, fileInput: fInp };
+          }
+          return null;
+        };
+        const found = await waitForCondition(findAudioEditModal, 3500, 100);
+        if (!found) {
+          failed++;
+          log(`  [失败] ${scopeLabel}（未能打开编辑弹窗或未找到音频上传控件）`, pct);
+          continue;
+        }
+
+        const { modal, fileInput } = found;
+        await sleep(140);
+        injectFileToInput(fileInput, t._file);
+        await sleep(420);
+
+        const saveBtn =
+          modal.querySelector(".ant-modal-footer .ant-btn-primary, .ant-btn-primary") ||
+          Array.from(modal.querySelectorAll("button")).find(
+            (b) => isElVisible(b) && /^\s*(确\s*定|保\s*存)\s*$/.test((b.innerText || "").trim())
+          );
+        let closed = false;
+        if (saveBtn) {
+          saveBtn.click();
+          closed = !!(await waitForCondition(() => !modal.isConnected || !isElVisible(modal), 3500, 120));
+        }
+        if (!closed) {
+          // NetEase Fa's onCancel also commits { ...initValue, uploadTask: newTask } to the row!
+          await closeModalSafely(modal);
+        }
+        await sleep(220);
+        retried++;
+        log(`  ✅ 已原地重传 ${scopeLabel}（原状态：${item.st.label}）`, pct);
+      }
+
+      const missNote = missingCount > 0 ? `；另检测到页面缺少 ${missingCount} 首歌曲，可按需使用「重新填表」` : "";
+      log(
+        `✅ 卡住/失败音频原地重传已触发：成功触发 ${retried}/${targets.length} 首（其余 ${successCount} 首已成功音频保持不动${missNote}）。请等待上传进度走到 100% 后再提交审核。`,
+        100
+      );
+      playDoneBeep();
+      return { retried, successCount, missingCount, failed };
+    } finally {
+      activeAutofillLogFn = null;
+    }
+  }
+
   async function runNativeAutofill(payload, onLog, opts = {}) {
     const log = (msg, pct) => onLog(msg, pct);
     const shouldAbort = opts && opts.shouldAbort;
+    const freshRestart = !!(opts && opts.freshRestart);
     const progress = (opts && opts.progress) || { coverSig: "", albumArtistsSig: "", discs: {} };
     ensureNcmAntiStallHooks();
     ncmUploadRetryCount = 0;
     activeAutofillLogFn = log;
     try {
       checkAutofillAbort(shouldAbort);
+      if (freshRestart) {
+        log("🔁 正在清空页面原有曲目并重置填表进度，准备从头重新填表...", 3);
+        await clearAllUploadedTracksNative(log, shouldAbort);
+        progress.coverSig = "";
+        progress.albumArtistsSig = "";
+        progress.discs = {};
+      }
       const isResuming =
-        !!progress.coverSig ||
-        !!progress.albumArtistsSig ||
-        Object.values(progress.discs || {}).some((arr) => Array.isArray(arr) && arr.length > 0);
+        !freshRestart &&
+        (!!progress.coverSig ||
+          !!progress.albumArtistsSig ||
+          Object.values(progress.discs || {}).some((arr) => Array.isArray(arr) && arr.length > 0));
       log(
-        isResuming
+        freshRestart
+          ? "开始从头重新填表，按顺序填写基础信息并重新上传封面与全部歌曲..."
+          : isResuming
           ? "检测到当前页面已有填表进度，将自动接续未完成项并跳过已完成的封面与音频..."
           : "开始自动填表，按顺序填写基础信息并上传封面与歌曲...",
         5
@@ -14961,6 +15294,7 @@
         <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
           <button id="btnAbortAutofill" type="button" class="btn btn-danger-xs btn-xs hidden" title="立即停止自动填表并解锁页面">⏹ 停止</button>
           <button id="btnResumeAutofill" type="button" class="btn btn-success btn-xs hidden" title="直接从上次中断位置继续自动填表">▶ 继续</button>
+          <button id="btnMiniRetryStuck" type="button" class="btn btn-secondary btn-xs hidden" title="自动检测并原地重传页面上卡在上传中或上传失败的音频（不影响已成功的歌曲）">🩹 重传卡住</button>
           <button id="btnExpandFromMini" type="button" class="btn btn-secondary btn-xs">展开日志</button>
           <button id="btnCloseMini" type="button" class="btn btn-secondary btn-xs" title="关闭进度条">✕</button>
         </div>
@@ -15314,7 +15648,11 @@
             <section class="card">
               <div class="card-header" style="margin-bottom:6px;">
                 <h2>⑤ 一键填入当前上传页</h2>
-                <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <button id="btnRetryStuckAudio" type="button" class="btn btn-secondary hidden" title="自动扫描页面上卡在「上传中 / 初始化」或「上传失败」的歌曲并原地重传，不影响已上传成功的歌曲">🩹 重传卡住/失败音频</button>
+                  <button id="btnRefillFresh" type="button" class="btn btn-secondary hidden" style="color:#dc2626;border-color:#fca5a5;" title="先清空页面已上传的曲目并重置进度，再从头完整重新填表并重新上传音频">🔁 重新填表（清空重传）</button>
+                  <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
+                </div>
               </div>
               <div class="sub-hint" style="margin-top:0;margin-bottom:10px;">自动填写的过程中请勿操作鼠标和键盘，填写完毕后会提示并停在提交审核前由你确认</div>
               <div class="log-box-label">填写进度</div>
@@ -15670,6 +16008,7 @@
       artistPrefetchRunning: false,
       artistPrefetchPaused: false,
       pendingAutofillPayload: null,
+      pendingAutofillOpts: null,
       lastAutofillPayload: null,
       autofillRunning: false,
       autofillAborted: false,
@@ -19486,16 +19825,103 @@
       }
     }
 
-    async function executeAutofill(payload) {
+    function refreshAutofillActionButtons() {
+      const hasHistory =
+        !!state.lastAutofillPayload ||
+        !!(state.autofillProgress && (state.autofillProgress.coverSig || state.autofillProgress.albumArtistsSig || Object.keys(state.autofillProgress.discs || {}).length > 0)) ||
+        document.querySelectorAll("#songs .ant-table-wrapper tbody tr:not(.ant-table-measure-row):not(.ant-table-placeholder)").length > 0;
+      const showExtra = hasHistory && state.tracks.some((t) => !!t._file);
+      if ($("btnRetryStuckAudio")) {
+        $("btnRetryStuckAudio").classList.toggle("hidden", !showExtra);
+        $("btnRetryStuckAudio").disabled = !!state.autofillRunning;
+      }
+      if ($("btnRefillFresh")) {
+        $("btnRefillFresh").classList.toggle("hidden", !hasHistory);
+        $("btnRefillFresh").disabled = !!state.autofillRunning;
+      }
+      if ($("btnMiniRetryStuck")) {
+        $("btnMiniRetryStuck").classList.toggle("hidden", !showExtra || !!state.autofillRunning);
+      }
+    }
+
+    async function executeRetryStuckAudio() {
       if (state.autofillRunning) return;
+      const hasLocalFiles = state.tracks.some((t) => !!t._file);
+      const payload = hasLocalFiles
+        ? { tracks: state.tracks.slice() }
+        : state.lastAutofillPayload && Array.isArray(state.lastAutofillPayload.tracks)
+        ? state.lastAutofillPayload
+        : null;
+      if (!payload) {
+        alert("当前工作台没有绑定本地音频，请先导入本地音频文件夹后再试。");
+        return;
+      }
+      state.autofillRunning = true;
+      state.autofillAborted = false;
+      $("btnStartAutofill").disabled = true;
+      refreshAutofillActionButtons();
+      if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.add("hidden");
+      state.autofillLogs = [];
+      $("uploadLogs").textContent = "";
+      $("mpTitle").textContent = "🩹 正在检测并重传卡住/失败音频...";
+      $("mpFill").style.width = "0%";
+      $("progressBar").style.width = "0%";
+      $("progressBar").classList.remove("done");
+      $("wbOverlay").classList.add("hidden");
+      $("miniProgress").classList.remove("hidden");
+      setAutofillShieldActive(true);
+
+      const appendLog = (msg, pct) => {
+        state.autofillLogs.push(msg);
+        $("uploadLogs").textContent = state.autofillLogs.join("\n");
+        $("uploadLogs").scrollTop = $("uploadLogs").scrollHeight;
+        $("mpMsg").textContent = msg;
+        if (typeof pct === "number") {
+          $("progressBar").style.width = `${pct}%`;
+          $("mpFill").style.width = `${pct}%`;
+        }
+      };
+
+      try {
+        const res = await retryStuckAudioNative(payload, appendLog, {
+          shouldAbort: () => state.autofillAborted,
+        });
+        $("progressBar").classList.add("done");
+        $("mpTitle").textContent =
+          res && res.retried > 0
+            ? `✅ 已原地重传 ${res.retried} 首卡住/失败音频`
+            : "✅ 检测完成（无卡住/失败音频）";
+      } catch (e) {
+        if (e && e.name === "AutofillAbortedError") {
+          appendLog("⏹ 已手动停止重传操作，页面已解锁。");
+          $("mpTitle").textContent = "⏹ 已停止重传音频";
+          $("mpMsg").textContent = "已停止并解锁";
+        } else {
+          const errLine = `重传音频异常: ${e.message}`;
+          appendLog(errLine);
+          $("mpTitle").textContent = "⚠️ 重传音频遇到异常";
+          $("mpMsg").textContent = errLine;
+        }
+      } finally {
+        state.autofillRunning = false;
+        setAutofillShieldActive(false);
+        $("btnStartAutofill").disabled = false;
+        refreshAutofillActionButtons();
+      }
+    }
+
+    async function executeAutofill(payload, opts = {}) {
+      if (state.autofillRunning) return;
+      const freshRestart = !!(opts && opts.freshRestart);
       state.autofillRunning = true;
       state.autofillAborted = false;
       state.lastAutofillPayload = payload;
       $("btnStartAutofill").disabled = true;
+      refreshAutofillActionButtons();
       if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.add("hidden");
       state.autofillLogs = [];
       $("uploadLogs").textContent = "";
-      $("mpTitle").textContent = "🚀 正在自动填表...";
+      $("mpTitle").textContent = freshRestart ? "🔁 正在清空并重新填表..." : "🚀 正在自动填表...";
       $("mpFill").style.width = "0%";
       $("progressBar").style.width = "0%";
       $("progressBar").classList.remove("done");
@@ -19518,6 +19944,7 @@
         await runNativeAutofill(payload, appendLog, {
           shouldAbort: () => state.autofillAborted,
           progress: state.autofillProgress,
+          freshRestart,
         });
         $("mpTitle").textContent = "✅ 自动填表完成（请核对后提交）";
         $("progressBar").classList.add("done");
@@ -19541,10 +19968,12 @@
         state.autofillRunning = false;
         setAutofillShieldActive(false);
         $("btnStartAutofill").disabled = false;
+        refreshAutofillActionButtons();
       }
     }
 
-    function startAutofill() {
+    function startAutofill(opts = {}) {
+      const freshRestart = !!(opts && opts.freshRestart);
       const title = $("fTitle").value.replace(/[\r\n]+/g, " ").trim();
       const albumLangs = normalizeLanguageList(state.albumLanguages, []);
       const albumGenres = state.albumGenres.slice(0, MAX_NCM_GENRES);
@@ -19653,6 +20082,7 @@
       const unlinkedWarnings = collectUnlinkedWarnings(payload);
       if (hasMatchWarn || lossyTracks.length || unlinkedWarnings.length) {
         state.pendingAutofillPayload = payload;
+        state.pendingAutofillOpts = { freshRestart };
         const warnHtml = [];
         if (hasMatchWarn) {
           if (!state.hasReferenceTracklist) {
@@ -19707,7 +20137,7 @@
         $("unlinkedWarnModal").classList.remove("hidden");
         return;
       }
-      executeAutofill(payload);
+      executeAutofill(payload, { freshRestart });
     }
 
     // --- Settings Modal ---
@@ -20219,6 +20649,7 @@
     $("fabOpenWorkbench").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       $("miniProgress").classList.add("hidden");
+      refreshAutofillActionButtons();
       if (state.autofillLogs && state.autofillLogs.length) {
         requestAnimationFrame(() => {
           const logsEl = $("uploadLogs");
@@ -20252,9 +20683,16 @@
         }
       });
     }
+    if ($("btnMiniRetryStuck")) {
+      $("btnMiniRetryStuck").addEventListener("click", () => {
+        if (state.autofillRunning) return;
+        executeRetryStuckAudio();
+      });
+    }
     $("btnExpandFromMini").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       if (!state.autofillRunning) $("miniProgress").classList.add("hidden");
+      refreshAutofillActionButtons();
       requestAnimationFrame(() => {
         const wbBody = shadow.querySelector(".wb-body");
         if (wbBody) wbBody.scrollTop = wbBody.scrollHeight;
@@ -20373,6 +20811,13 @@
 
       // Step 4: logs & progress
       state.autofillLogs = [];
+      state.autofillProgress = { coverSig: "", albumArtistsSig: "", discs: {} };
+      state.lastAutofillPayload = null;
+      state.pendingAutofillPayload = null;
+      state.pendingAutofillOpts = null;
+      $("btnStartAutofill").textContent = "🚀 一键填入当前页面";
+      if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.add("hidden");
+      refreshAutofillActionButtons();
       $("progressBar").style.width = "0%";
       $("progressBar").classList.remove("done");
       $("uploadLogs").textContent = "就绪。点击上方按钮后将收起工作台，直接在当前日常浏览器页面完成填表与歌曲上传，并停在“提交审核”前。";
@@ -21164,7 +21609,19 @@
       inp.type = inp.type === "password" ? "text" : "password";
     });
 
-    $("btnStartAutofill").addEventListener("click", startAutofill);
+    $("btnStartAutofill").addEventListener("click", () => startAutofill({ freshRestart: false }));
+    $("btnRetryStuckAudio").addEventListener("click", () => executeRetryStuckAudio());
+    $("btnRefillFresh").addEventListener("click", () => {
+      if (state.autofillRunning) return;
+      if (
+        !confirm(
+          "确定先清空当前页面已上传的曲目，再从头重新填表并重新上传全部音频吗？\n\n提示：如果只是个别歌曲上传卡住或失败，建议直接点「🩹 重传卡住/失败音频」，无需重传全部曲目。"
+        )
+      ) {
+        return;
+      }
+      startAutofill({ freshRestart: true });
+    });
     $("btnOpenSettings").addEventListener("click", openSettingsModal);
     $("btnResetPriority").addEventListener("click", () => {
       state.settingsPriorityDraft = [...DEFAULT_SOURCE_PRIORITY];
@@ -21356,8 +21813,10 @@
       $("unlinkedWarnModal").classList.add("hidden");
       if (state.pendingAutofillPayload) {
         const p = state.pendingAutofillPayload;
+        const o = state.pendingAutofillOpts || {};
         state.pendingAutofillPayload = null;
-        executeAutofill(p);
+        state.pendingAutofillOpts = null;
+        executeAutofill(p, o);
       }
     });
 
