@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.87
+// @version      2.0.88
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -722,7 +722,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.87";
+  const SCRIPT_VERSION = "2.0.88";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -14708,7 +14708,7 @@
     .cover-layout { display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px; align-items: stretch; }
     @media (max-width: 900px) { .cover-layout { grid-template-columns: 1fr; } }
     .cover-pool-col { display: flex; flex-direction: column; min-width: 0; }
-    .cover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px; align-content: start; }
+    .cover-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(145px, 1fr)); gap: 10px; align-content: start; align-items: start; }
     .cover-grid.is-empty { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 300px; }
     .cover-grid > .empty-cell { grid-column: 1 / -1; width: 100%; text-align: center; }
     @media (max-width: 900px) { .cover-grid.is-empty { min-height: 140px; } }
@@ -14789,7 +14789,8 @@
 
     .tracks-footer-actions { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 10px; }
     .progress-wrap { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; margin-bottom: 10px; }
-    .progress-bar { height: 100%; background: linear-gradient(90deg, #e60026, #fb7185); transition: width 0.3s; }
+    .progress-bar { height: 100%; background: linear-gradient(90deg, #e60026, #fb7185); transition: width 0.3s, background 0.25s; }
+    .progress-bar.done { background: linear-gradient(90deg, #16a34a, #22c55e); }
     .log-box-label { font-size: 12px; font-weight: 600; color: #475467; margin: 2px 0 6px; }
     .log-box { margin: 0; padding: 12px; background: #0f172a; color: #e2e8f0; border-radius: 8px; font-size: 12px; max-height: 220px; overflow-y: auto; white-space: pre-wrap; font-family: Consolas, monospace; }
 
@@ -19497,6 +19498,7 @@
       $("mpTitle").textContent = "🚀 正在自动填表...";
       $("mpFill").style.width = "0%";
       $("progressBar").style.width = "0%";
+      $("progressBar").classList.remove("done");
       $("wbOverlay").classList.add("hidden");
       $("miniProgress").classList.remove("hidden");
       setAutofillShieldActive(true);
@@ -19518,6 +19520,7 @@
           progress: state.autofillProgress,
         });
         $("mpTitle").textContent = "✅ 自动填表完成（请核对后提交）";
+        $("progressBar").classList.add("done");
         $("btnStartAutofill").textContent = "🔄 同步更新当前页面（不重复传音频）";
       } catch (e) {
         if (e && e.name === "AutofillAbortedError") {
@@ -20216,6 +20219,12 @@
     $("fabOpenWorkbench").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       $("miniProgress").classList.add("hidden");
+      if (state.autofillLogs && state.autofillLogs.length) {
+        requestAnimationFrame(() => {
+          const logsEl = $("uploadLogs");
+          if (logsEl) logsEl.scrollTop = logsEl.scrollHeight;
+        });
+      }
       if (availableUpdateVersion) {
         if (!updatePopupShownInSession) {
           updatePopupShownInSession = true;
@@ -20246,6 +20255,12 @@
     $("btnExpandFromMini").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       if (!state.autofillRunning) $("miniProgress").classList.add("hidden");
+      requestAnimationFrame(() => {
+        const wbBody = shadow.querySelector(".wb-body");
+        if (wbBody) wbBody.scrollTop = wbBody.scrollHeight;
+        const logsEl = $("uploadLogs");
+        if (logsEl) logsEl.scrollTop = logsEl.scrollHeight;
+      });
     });
     $("btnCloseMini").addEventListener("click", () => {
       if (state.autofillRunning) return;
@@ -20359,6 +20374,7 @@
       // Step 4: logs & progress
       state.autofillLogs = [];
       $("progressBar").style.width = "0%";
+      $("progressBar").classList.remove("done");
       $("uploadLogs").textContent = "就绪。点击上方按钮后将收起工作台，直接在当前日常浏览器页面完成填表与歌曲上传，并停在“提交审核”前。";
     });
 
