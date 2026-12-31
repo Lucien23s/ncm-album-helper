@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.89
+// @version      2.0.90
 // @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -722,7 +722,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.89";
+  const SCRIPT_VERSION = "2.0.90";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -13865,7 +13865,7 @@
       if (!targets.length) {
         if (missingCount > 0) {
           log(
-            `⚠️ 未发现卡住/失败的行（已有 ${successCount} 首上传成功），但页面缺少 ${missingCount} 首歌曲。如需按正确曲序补全，请点「🔁 重新填表（清空重传）」。`,
+            `⚠️ 未发现卡住/失败的行（已有 ${successCount} 首上传成功），但页面缺少 ${missingCount} 首歌曲。如需按正确曲序补全，请点「🔁 清空重填（重传全部音频）」。`,
             100
           );
         } else {
@@ -15650,7 +15650,7 @@
                 <h2>⑤ 一键填入当前上传页</h2>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <button id="btnRetryStuckAudio" type="button" class="btn btn-secondary hidden" title="自动扫描页面上卡在「上传中 / 初始化」或「上传失败」的歌曲并原地重传，不影响已上传成功的歌曲">🩹 重传卡住/失败音频</button>
-                  <button id="btnRefillFresh" type="button" class="btn btn-secondary hidden" style="color:#dc2626;border-color:#fca5a5;" title="先清空页面已上传的曲目并重置进度，再从头完整重新填表并重新上传音频">🔁 重新填表（清空重传）</button>
+                  <button id="btnRefillFresh" type="button" class="btn btn-secondary hidden" style="color:#dc2626;border-color:#fca5a5;" title="先清空页面已上传的曲目，再从头完整重新填表并重新上传全部音频">🔁 清空重填（重传全部音频）</button>
                   <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
                 </div>
               </div>
@@ -19948,7 +19948,8 @@
         });
         $("mpTitle").textContent = "✅ 自动填表完成（请核对后提交）";
         $("progressBar").classList.add("done");
-        $("btnStartAutofill").textContent = "🔄 同步更新当前页面（不重复传音频）";
+        $("btnStartAutofill").textContent = "✏️ 仅更新文字/封面（不重传音频）";
+        $("btnStartAutofill").title = "把工作台里刚改过的专辑信息、艺人、封面、歌名同步覆盖到当前网易云页面，跳过已上传的音频";
       } catch (e) {
         if (e && e.name === "AutofillAbortedError") {
           appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。点击右下角「▶ 继续」即可自动接续未完成进度。");
@@ -20816,6 +20817,7 @@
       state.pendingAutofillPayload = null;
       state.pendingAutofillOpts = null;
       $("btnStartAutofill").textContent = "🚀 一键填入当前页面";
+      $("btnStartAutofill").title = "";
       if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.add("hidden");
       refreshAutofillActionButtons();
       $("progressBar").style.width = "0%";
