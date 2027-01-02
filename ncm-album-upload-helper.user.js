@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.1.2
+// @version      2.1.3
 // @description  上传前网易云曲库查重检测 + 多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理与自定义封面添加 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -755,7 +755,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.1.2";
+  const SCRIPT_VERSION = "2.1.3";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -15491,6 +15491,9 @@
     .cover-grid > .empty-cell { grid-column: 1 / -1; width: 100%; text-align: center; }
     @media (max-width: 900px) { .cover-grid.is-empty { min-height: 140px; } }
     .cover-item { border: 2px solid #c7d2fe; border-radius: 8px; overflow: hidden; background: #fff; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s, background 0.15s; }
+    .cover-item.is-custom { align-self: stretch; display: flex; flex-direction: column; }
+    .cover-item.is-custom .cover-info { flex: 1; display: flex; flex-direction: column; }
+    .cover-item.is-custom .cover-custom-actions { margin-top: auto; padding-top: 6px; }
     .cover-item.is-highest-res { border-color: #f59e0b; background: #fffbeb; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.24); }
     .cover-item.active { border-color: #e60026; box-shadow: 0 0 0 3px rgba(230, 0, 38, 0.14); }
     .cover-item.is-highest-res.active { border-color: #e60026; box-shadow: 0 0 0 3px rgba(230, 0, 38, 0.16); }
@@ -15866,7 +15869,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.2</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.3</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -20574,7 +20577,7 @@
         const isHighestRes =
           canHighlightBestRes && !disallowed && c.width > 0 && c.height > 0 && c.width * c.height === maxAllowedPixels;
         const item = document.createElement("div");
-        item.className = `cover-item ${!disallowed && state.selectedCover && state.selectedCover.id === c.id ? "active" : ""}${disallowed ? " disallowed" : ""}${isHighestRes ? " is-highest-res" : ""}`;
+        item.className = `cover-item ${!disallowed && state.selectedCover && state.selectedCover.id === c.id ? "active" : ""}${disallowed ? " disallowed" : ""}${isHighestRes ? " is-highest-res" : ""}${c.isCustom ? " is-custom" : ""}`;
         if (disallowed && resEval.message) item.title = resEval.message;
         else if (isHighestRes) item.title = "当前候选池中分辨率最高";
         const dims = c.width && c.height ? `${c.width}×${c.height} (${c.ratio}:1)` : "加载尺寸中...";
