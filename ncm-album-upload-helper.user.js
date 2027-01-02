@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.0.90
-// @description  多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
+// @version      2.1.0
+// @description  上传前网易云曲库查重检测 + 多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理与自定义封面添加 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
 // @match        https://music.163.com/#/wiki/add-album*
@@ -16,6 +16,7 @@
 // @grant        GM_setValue
 // @grant        unsafeWindow
 // @connect      discogs.com
+// @connect      api.discogs.com
 // @connect      bandcamp.com
 // @connect      bcbits.com
 // @connect      music.youtube.com
@@ -33,7 +34,10 @@
 // @connect      scdn.co
 // @connect      spotifycdn.com
 // @connect      music.163.com
+// @connect      music.126.net
 // @connect      raw.githubusercontent.com
+// @connect      *
+// @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js
 // ==/UserScript==
@@ -722,7 +726,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.0.90";
+  const SCRIPT_VERSION = "2.1.0";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -1167,6 +1171,171 @@
         },
       });
     });
+  }
+
+  function getNcmCsrfTokenLocal() {
+    try {
+      const cookies = [String(document.cookie || "")];
+      try {
+        if (window.top && window.top !== window && window.top.document && window.top.document.cookie) {
+          cookies.push(String(window.top.document.cookie));
+        }
+      } catch (_) {}
+      for (const raw of cookies) {
+        const m = raw.match(/(?:^|;\s*)__csrf=([^;]+)/);
+        if (m && m[1]) return decodeURIComponent(m[1]).trim();
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function getNcmResourceCore() {
+    return (
+      (typeof globalThis !== "undefined" && globalThis.NcmResourceCore) ||
+      (typeof window !== "undefined" && window.NcmResourceCore) ||
+      null
+    );
+  }
+
+  let _sharedNcmResourceEngine = null;
+  function getNcmResourceEngine() {
+    if (_sharedNcmResourceEngine) return _sharedNcmResourceEngine;
+    const Core = getNcmResourceCore();
+    if (!Core || typeof Core.createNcmResourceEngine !== "function") return null;
+    _sharedNcmResourceEngine = Core.createNcmResourceEngine({
+      requestFn: gmRequest,
+      getCsrfToken: () => Promise.resolve(getNcmCsrfTokenLocal()),
+      storage: {
+        get: (k) => (typeof GM_getValue === "function" ? GM_getValue(k, "") : ""),
+        set: (k, v) => {
+          try {
+            if (typeof GM_setValue === "function") GM_setValue(k, v);
+          } catch (_) {}
+        },
+      },
+    });
+    return _sharedNcmResourceEngine;
+  }
+
+  function detectImageMimeFromBuffer(buf, headerStr = "") {
+    if (buf && buf.byteLength >= 4) {
+      const u = new Uint8Array(buf, 0, Math.min(16, buf.byteLength));
+      if (u[0] === 0xff && u[1] === 0xd8 && u[2] === 0xff) return "image/jpeg";
+      if (u[0] === 0x89 && u[1] === 0x50 && u[2] === 0x4e && u[3] === 0x47) return "image/png";
+      if (u[0] === 0x47 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x38) return "image/gif";
+      if (u.length >= 12 && u[0] === 0x52 && u[1] === 0x49 && u[2] === 0x46 && u[3] === 0x46 && u[8] === 0x57 && u[9] === 0x45 && u[10] === 0x42 && u[11] === 0x50) {
+        return "image/webp";
+      }
+      if (u[0] === 0x42 && u[1] === 0x4d) return "image/bmp";
+      if (u.length >= 12 && u[4] === 0x66 && u[5] === 0x74 && u[6] === 0x79 && u[7] === 0x70) return "image/avif";
+    }
+    const m = String(headerStr || "").match(/^content-type:\s*(image\/[a-z0-9.+-]+)/im);
+    return m ? m[1].toLowerCase() : "";
+  }
+
+  function decodeDataImageUrlToBlob(dataUrl) {
+    const m = String(dataUrl || "").match(/^data:(image\/[a-z0-9.+-]+)(;base64)?,([\s\S]+)$/i);
+    if (!m) throw new Error("无效的 Data URL 图片格式");
+    const mime = m[1].toLowerCase();
+    const isBase64 = !!m[2];
+    const payload = m[3];
+    if (isBase64) {
+      const bin = atob(payload.replace(/\s+/g, ""));
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    }
+    return new Blob([decodeURIComponent(payload)], { type: mime });
+  }
+
+  async function fetchCustomCoverFromUrl(rawUrl, _depth = 0) {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) throw new Error("请输入图片链接");
+    if (/^data:image\//i.test(trimmed)) {
+      const blob = decodeDataImageUrlToBlob(trimmed);
+      const { img, url } = await loadImageFromBlob(blob);
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      URL.revokeObjectURL(url);
+      if (!w || !h) throw new Error("无法解析该 Base64 图片尺寸");
+      return { blob, finalUrl: "data:image", width: w, height: h };
+    }
+
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(trimmed);
+    } catch (_) {
+      throw new Error("链接格式不正确，请输入以 http:// 或 https:// 开头的图片地址");
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      throw new Error("仅支持 http:// 或 https:// 图片链接");
+    }
+
+    const attempts = [
+      { headers: { Accept: "image/avif,image/webp,image/apng,image/*,*/*;q=0.8", Referer: `${parsedUrl.origin}/` }, anonymous: false },
+      { headers: { Accept: "image/*,*/*;q=0.8" }, anonymous: true },
+    ];
+    let lastErr = null;
+    let htmlCandidate = "";
+    let htmlBaseUrl = trimmed;
+
+    for (const att of attempts) {
+      try {
+        const resp = await gmRequest(trimmed, {
+          responseType: "arraybuffer",
+          timeout: 20000,
+          headers: att.headers,
+          anonymous: att.anonymous,
+        });
+        if (!resp || resp.status < 200 || resp.status >= 400 || !resp.buffer || !resp.buffer.byteLength) {
+          lastErr = new Error(`图片链接请求失败 (HTTP ${(resp && resp.status) || 0})`);
+          continue;
+        }
+        const mime = detectImageMimeFromBuffer(resp.buffer, resp.headers);
+        if (!mime) {
+          // Check if user pasted a web page URL instead of direct image link; extract og:image once
+          const ctHtml = /content-type:\s*text\/html/i.test(String(resp.headers || ""));
+          if (ctHtml && _depth === 0 && resp.buffer.byteLength < 2 * 1024 * 1024) {
+            try {
+              htmlCandidate = new TextDecoder("utf-8").decode(resp.buffer.slice(0, 120000));
+              htmlBaseUrl = resp.finalUrl || trimmed;
+            } catch (_) {}
+          }
+          lastErr = new Error("链接返回的不是有效图片文件，请右键图片选择「复制图像链接」后再粘贴");
+          continue;
+        }
+        const blob = new Blob([resp.buffer], { type: mime });
+        const { img, url } = await loadImageFromBlob(blob);
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        URL.revokeObjectURL(url);
+        if (!w || !h) {
+          lastErr = new Error("图片解码失败，无法读取分辨率");
+          continue;
+        }
+        return { blob, finalUrl: resp.finalUrl || trimmed, width: w, height: h };
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+
+    if (htmlCandidate && _depth === 0) {
+      const ogMatch =
+        htmlCandidate.match(/<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i) ||
+        htmlCandidate.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image(?::secure_url)?["']/i) ||
+        htmlCandidate.match(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i) ||
+        htmlCandidate.match(/<meta[^>]+content=["']([^"']+)["'][^>]+name=["']twitter:image["']/i);
+      if (ogMatch && ogMatch[1]) {
+        try {
+          const resolvedOg = new URL(decodeHtmlEntities(ogMatch[1].trim()), htmlBaseUrl).href;
+          if (resolvedOg && resolvedOg !== trimmed) {
+            return await fetchCustomCoverFromUrl(resolvedOg, 1);
+          }
+        } catch (_) {}
+      }
+    }
+
+    throw lastErr || new Error("解析图片链接失败，请确认链接可公开访问");
   }
 
   function safeJsonParse(text) {
@@ -13781,6 +13950,73 @@
     return { deletedSongs, remainingSongs };
   }
 
+  async function clearNcmTextField(labelText, fallbackIds = [], rootScope = document) {
+    const target = findFormFieldByLabel(labelText, fallbackIds, rootScope);
+    const inp =
+      target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")
+        ? target
+        : target?.querySelector("input:not([type='hidden']), textarea");
+    if (!inp) return false;
+    if (!String(inp.value || "")) return true;
+    setReactInputValue(inp, "");
+    inp.blur();
+    await sleep(60);
+    return true;
+  }
+
+  async function clearNcmDateField() {
+    const target = findFormFieldByLabel("发行时间", ["publishTime"]);
+    const inp = target && target.tagName === "INPUT" ? target : target?.querySelector("input");
+    if (!inp || !String(inp.value || "").trim()) return true;
+    const pickerBox = inp.closest(".ant-picker");
+    const clearIcon = pickerBox && pickerBox.querySelector(".ant-picker-clear");
+    if (clearIcon) {
+      clickRemoveIconReliably(clearIcon);
+      await sleep(120);
+      if (!String(inp.value || "").trim()) return true;
+    }
+    setReactInputValue(inp, "");
+    inp.blur();
+    await sleep(80);
+    return true;
+  }
+
+  async function clearAllAlbumFormFieldsNative(logFn, shouldAbort = null) {
+    checkAutofillAbort(shouldAbort);
+    const textFields = [
+      ["专辑名", ["albumName"]],
+      ["副标题", ["subTitle", "subtitle"]],
+      ["翻译名", ["transName", "translatedName"]],
+      ["发行公司", ["company", "publishCompany", "recordCompany"]],
+      ["专辑介绍", ["description", "albumDesc", "briefDesc"]],
+      ["资料来源", ["source"]],
+      ["补充备注", ["remark", "comment", "note"]],
+    ];
+    for (const [label, ids] of textFields) {
+      checkAutofillAbort(shouldAbort);
+      await clearNcmTextField(label, ids);
+    }
+    await clearNcmDateField();
+    const multiFields = [
+      ["专辑艺人", ["artistIds", "artistRepVos"]],
+      ["语种", ["language"]],
+      ["曲风", ["songTags"]],
+    ];
+    for (const [label, ids] of multiFields) {
+      checkAutofillAbort(shouldAbort);
+      const target = findFormFieldByLabel(label, ids);
+      const selBox = target ? target.closest(".ant-select") || target : null;
+      if (selBox && getAntSelectTagItems(selBox).length) {
+        await clearAntSelectTagsAsync(selBox);
+        await sleep(100);
+      }
+    }
+    safeDismissDropdown();
+    if (typeof logFn === "function") {
+      logFn("🧹 已清空页面原有专辑基础信息与多选标签", 5);
+    }
+  }
+
   async function retryStuckAudioNative(payload, onLog, opts = {}) {
     const log = (msg, pct) => onLog(msg, pct);
     const shouldAbort = opts && opts.shouldAbort;
@@ -13865,7 +14101,7 @@
       if (!targets.length) {
         if (missingCount > 0) {
           log(
-            `⚠️ 未发现卡住/失败的行（已有 ${successCount} 首上传成功），但页面缺少 ${missingCount} 首歌曲。如需按正确曲序补全，请点「🔁 清空重填（重传全部音频）」。`,
+            `⚠️ 未发现卡住/失败的行（已有 ${successCount} 首上传成功），但页面缺少 ${missingCount} 首歌曲。如需按正确曲序补全，请点「🔁 清空所有内容并重填」。`,
             100
           );
         } else {
@@ -13980,7 +14216,8 @@
     try {
       checkAutofillAbort(shouldAbort);
       if (freshRestart) {
-        log("🔁 正在清空页面原有曲目并重置填表进度，准备从头重新填表...", 3);
+        log("🔁 正在清空页面所有已填内容与已传曲目，准备从头重新填表...", 3);
+        await clearAllAlbumFormFieldsNative(log, shouldAbort);
         await clearAllUploadedTracksNative(log, shouldAbort);
         progress.coverSig = "";
         progress.albumArtistsSig = "";
@@ -14214,7 +14451,7 @@
 
     .mini-progress-bar {
       position: fixed; right: 24px; bottom: 126px; z-index: 2147483050;
-      width: 360px; background: #0f172a; color: #f8fafc; border-radius: 10px;
+      width: 540px; max-width: calc(100vw - 32px); background: #0f172a; color: #f8fafc; border-radius: 10px;
       padding: 10px 14px; box-shadow: 0 10px 28px rgba(15, 23, 42, 0.35);
       font-size: 12px; border: 1px solid #334155;
     }
@@ -14222,8 +14459,84 @@
     .mini-progress-bar .mp-track { height: 6px; background: #334155; border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
     .mini-progress-bar .mp-fill { height: 100%; background: #22c55e; transition: width 0.25s; }
     .mini-progress-bar .mp-msg { color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mini-progress-bar .mp-actions {
+      display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+      margin-top: 8px; padding-top: 8px; border-top: 1px solid #334155;
+    }
+    .mini-progress-bar .mp-actions .btn { font-size: 11.5px; padding: 4px 9px; white-space: nowrap; }
+    .btn-mp-light { background: #f8fafc; color: #0f172a; border-color: #cbd5e1; }
+    .btn-mp-light:hover:not(:disabled) { background: #e2e8f0; border-color: #94a3b8; }
+    .btn-mp-danger { background: #fff1f2; color: #dc2626; border-color: #fda4af; }
+    .btn-mp-danger:hover:not(:disabled) { background: #ffe4e6; border-color: #fb7185; color: #b91c1c; }
     .btn-danger-xs { background: #dc2626; color: #fff; border-color: #dc2626; }
     .btn-danger-xs:hover:not(:disabled) { background: #b91c1c; border-color: #b91c1c; }
+
+    /* Step 1: NetEase Resource Existence Check Panel */
+    .ncm-exist-panel {
+      margin-top: 10px; border-radius: 10px; border: 1.5px solid #cbd5e1;
+      background: #f8fafc; overflow: hidden; font-size: 12.5px; color: #1e293b;
+    }
+    .ncm-exist-panel.is-loading { border-color: #93c5fd; background: #eff6ff; }
+    .ncm-exist-panel.is-found { border-color: #f59e0b; background: #fffbeb; }
+    .ncm-exist-panel.is-found-grey { border-color: #60a5fa; background: #eff6ff; }
+    .ncm-exist-panel.is-clear { border-color: #86efac; background: #f0fdf4; }
+    .ncm-exist-panel.is-warn { border-color: #fcd34d; background: #fffbeb; }
+    .ncm-exist-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 12px;
+    }
+    .ncm-exist-head-left { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-width: 0; font-weight: 700; line-height: 1.45; }
+    .ncm-exist-panel.is-loading .ncm-exist-head-left { color: #1d4ed8; }
+    .ncm-exist-panel.is-found .ncm-exist-head-left { color: #b45309; }
+    .ncm-exist-panel.is-found-grey .ncm-exist-head-left { color: #1d4ed8; }
+    .ncm-exist-panel.is-clear .ncm-exist-head-left { color: #15803d; }
+    .ncm-exist-panel.is-warn .ncm-exist-head-left { color: #92400e; }
+    .ncm-exist-head-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+    .ncm-exist-body {
+      padding: 8px 12px 11px; border-top: 1px solid rgba(148, 163, 184, 0.28);
+      display: flex; flex-direction: column; gap: 8px; background: rgba(255, 255, 255, 0.72);
+    }
+    .ncm-exist-subnote { font-size: 12px; color: #475569; line-height: 1.5; }
+    .ncm-exist-card {
+      border: 1px solid #e2e8f0; border-radius: 9px; background: #fff; padding: 9px 11px;
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .ncm-exist-card.level-exact { border-color: #f59e0b; box-shadow: 0 1px 4px rgba(245, 158, 11, 0.14); }
+    .ncm-exist-card.level-reissue { border-color: #93c5fd; }
+    .ncm-exist-card-main { display: flex; gap: 10px; align-items: flex-start; }
+    .ncm-exist-cover {
+      width: 56px; height: 56px; border-radius: 6px; object-fit: cover; flex-shrink: 0;
+      background: #e2e8f0; border: 1px solid #e2e8f0;
+    }
+    .ncm-exist-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .ncm-exist-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .ncm-exist-title { font-size: 13.5px; font-weight: 700; color: #0f172a; word-break: break-word; }
+    .ncm-exist-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #475569; }
+    .ncm-exist-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .ncm-exist-pill {
+      display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; line-height: 1.45; white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .ncm-exist-pill.green { background: #dcfce7; color: #166534; border-color: #86efac; }
+    .ncm-exist-pill.amber { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+    .ncm-exist-pill.red { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+    .ncm-exist-pill.blue { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
+    .ncm-exist-pill.purple { background: #f3e8ff; color: #6b21a8; border-color: #d8b4fe; }
+    .ncm-exist-pill.slate { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+    .ncm-exist-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+    .ncm-exist-actions a.btn { text-decoration: none; }
+    .ncm-exist-tracks-wrap {
+      border-top: 1px dashed #e2e8f0; padding-top: 7px; max-height: 230px; overflow-y: auto;
+    }
+    .ncm-exist-tracks-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    .ncm-exist-tracks-table th, .ncm-exist-tracks-table td {
+      padding: 4px 6px; border-bottom: 1px solid #f1f5f9; text-align: left; vertical-align: middle;
+    }
+    .ncm-exist-tracks-table th { color: #64748b; font-weight: 600; background: #f8fafc; position: sticky; top: 0; }
+    .ncm-exist-tracks-table a { color: #2563eb; text-decoration: none; }
+    .ncm-exist-tracks-table a:hover { text-decoration: underline; }
+    .ncm-exist-missing { color: #dc2626; font-style: italic; }
 
     .wb-overlay {
       position: fixed; inset: 0; z-index: 2147483060;
@@ -15078,7 +15391,65 @@
     .cover-hover-pill:hover,
     .cover-hover-pill:focus { background: #2563eb; border-color: #2563eb; color: #fff; outline: none; }
     .cover-info { padding: 6px 8px; font-size: 11px; }
-    .cover-source { font-weight: 700; color: #0f172a; }
+    .cover-source-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+    .cover-source { font-weight: 700; color: #0f172a; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cover-remove-btn {
+      flex-shrink: 0; width: 18px; height: 18px; padding: 0; border-radius: 50%;
+      border: 1px solid #cbd5e1; background: #f8fafc; color: #64748b;
+      font-size: 11px; font-weight: 700; line-height: 1; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .cover-remove-btn:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .cover-add-card {
+      border: 2px dashed #94a3b8; border-radius: 8px; background: #f8fafc;
+      cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 8px; padding: 14px 10px; min-height: 204px; text-align: center;
+      transition: border-color 0.15s, background 0.15s, transform 0.15s;
+      user-select: none; outline: none;
+    }
+    .cover-add-card:hover, .cover-add-card:focus-visible {
+      border-color: #e60026; background: #fff5f5;
+    }
+    .cover-add-plus {
+      width: 44px; height: 44px; border-radius: 50%;
+      border: 1.5px dashed #94a3b8; background: #fff; color: #475569;
+      font-size: 26px; font-weight: 400; line-height: 1;
+      display: flex; align-items: center; justify-content: center;
+      transition: border-color 0.15s, background 0.15s, color 0.15s, transform 0.15s;
+    }
+    .cover-add-card:hover .cover-add-plus, .cover-add-card:focus-visible .cover-add-plus {
+      border-color: #e60026; background: #e60026; color: #fff; transform: scale(1.06);
+    }
+    .cover-add-title { font-size: 12.5px; font-weight: 700; color: #334155; }
+    .cover-add-card:hover .cover-add-title { color: #be123c; }
+    .cover-add-sub { font-size: 11px; color: #64748b; line-height: 1.4; }
+    .custom-cover-section {
+      padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc;
+      margin-bottom: 10px;
+    }
+    .custom-cover-section:last-of-type { margin-bottom: 0; }
+    .custom-cover-sec-title { font-size: 13px; font-weight: 700; color: #0f172a; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
+    .custom-cover-paste-zone {
+      border: 2px dashed #94a3b8; border-radius: 8px; background: #fff;
+      padding: 18px 14px; text-align: center; color: #475569; font-size: 12.5px; line-height: 1.6;
+      transition: border-color 0.15s, background 0.15s;
+      cursor: pointer; outline: none;
+    }
+    .custom-cover-paste-zone:hover, .custom-cover-paste-zone:focus, .custom-cover-paste-zone.drag-over {
+      border-color: #2563eb; background: #eff6ff; color: #1d4ed8;
+    }
+    .custom-cover-kbd {
+      display: inline-block; padding: 1px 6px; border-radius: 4px;
+      border: 1px solid #cbd5e1; background: #f1f5f9; color: #0f172a;
+      font-family: Consolas, monospace; font-size: 11.5px; font-weight: 700;
+    }
+    .custom-cover-status {
+      margin-top: 10px; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; line-height: 1.5;
+      border: 1px solid #bae6fd; background: #f0f9ff; color: #0369a1;
+    }
+    .custom-cover-status.error { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+    .custom-cover-status.ok { border-color: #bbf7d0; background: #f0fdf4; color: #166534; }
     .cover-edition {
       color: #475569; font-size: 10.5px; line-height: 1.35; margin-top: 1px;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
@@ -15294,13 +15665,17 @@
         <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
           <button id="btnAbortAutofill" type="button" class="btn btn-danger-xs btn-xs hidden" title="立即停止自动填表并解锁页面">⏹ 停止</button>
           <button id="btnResumeAutofill" type="button" class="btn btn-success btn-xs hidden" title="直接从上次中断位置继续自动填表">▶ 继续</button>
-          <button id="btnMiniRetryStuck" type="button" class="btn btn-secondary btn-xs hidden" title="自动检测并原地重传页面上卡在上传中或上传失败的音频（不影响已成功的歌曲）">🩹 重传卡住</button>
           <button id="btnExpandFromMini" type="button" class="btn btn-secondary btn-xs">展开日志</button>
           <button id="btnCloseMini" type="button" class="btn btn-secondary btn-xs" title="关闭进度条">✕</button>
         </div>
       </div>
       <div class="mp-track"><div id="mpFill" class="mp-fill" style="width:0%"></div></div>
       <div id="mpMsg" class="mp-msg">准备中...</div>
+      <div id="mpPostActions" class="mp-actions hidden">
+        <button id="btnMiniRetryStuck" type="button" class="btn btn-mp-light btn-xs hidden" title="自动扫描页面上卡在「上传中 / 初始化」或「上传失败」的歌曲并原地重传，不影响已上传成功的歌曲">🩹 重传卡住/失败音频</button>
+        <button id="btnMiniUpdateMeta" type="button" class="btn btn-success btn-xs hidden" title="把工作台里刚改过的专辑信息、艺人、封面、歌名同步覆盖到当前网易云页面，跳过已上传的音频">✏️ 仅更新文字/封面（不重传音频）</button>
+        <button id="btnMiniRefillFresh" type="button" class="btn btn-mp-danger btn-xs hidden" title="先清空页面所有已填内容与已上传曲目，再从头完整重新填表并重新上传全部音频">🔁 清空所有内容并重填</button>
+      </div>
     </div>
 
     <div id="wbOverlay" class="wb-overlay hidden">
@@ -15314,7 +15689,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.0.82</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.0</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -15382,6 +15757,7 @@
               </div>
               <div id="platformStatusBar" class="platform-status-bar hidden"></div>
               <div id="searchErrors" class="warn-box hidden"></div>
+              <div id="ncmExistPanel" class="ncm-exist-panel hidden"></div>
 
               <div id="candidatesWrap" class="table-wrap hidden">
                 <table class="data-table">
@@ -15623,8 +15999,8 @@
               <div class="cover-layout">
                 <div class="cover-pool-col">
                   <div class="sub-hint" style="margin-top:0;margin-bottom:6px;">封面基准尺寸为 600×600，低于基准尺寸超过一半不允许使用，略低于时自动拉伸到基准尺寸，高于时则保持原尺寸不变</div>
-                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面，鼠标停留封面右上角可查看原图</div>
-                  <div id="coverGrid" class="cover-grid is-empty"><div class="empty-cell">暂无封面候选</div></div>
+                  <div id="coverPoolSourceHint" class="sub-hint hidden" style="margin-bottom:10px;">已汇聚各平台封面 + 本地文件夹图片 + 音频内嵌封面 + 手动添加封面，鼠标停留封面右上角可查看原图</div>
+                  <div id="coverGrid" class="cover-grid"></div>
                 </div>
                 <div class="cover-preview-col">
                   <div class="sub-hint" style="margin-top:0;margin-bottom:6px;">1:1 上传成品预览</div>
@@ -15650,8 +16026,8 @@
                 <h2>⑤ 一键填入当前上传页</h2>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <button id="btnRetryStuckAudio" type="button" class="btn btn-secondary hidden" title="自动扫描页面上卡在「上传中 / 初始化」或「上传失败」的歌曲并原地重传，不影响已上传成功的歌曲">🩹 重传卡住/失败音频</button>
-                  <button id="btnRefillFresh" type="button" class="btn btn-secondary hidden" style="color:#dc2626;border-color:#fca5a5;" title="先清空页面已上传的曲目，再从头完整重新填表并重新上传全部音频">🔁 清空重填（重传全部音频）</button>
                   <button id="btnStartAutofill" type="button" class="btn btn-success">🚀 一键填入当前页面</button>
+                  <button id="btnRefillFresh" type="button" class="btn btn-secondary hidden" style="color:#dc2626;border-color:#fca5a5;" title="先清空页面所有已填内容与已上传曲目，再从头完整重新填表并重新上传全部音频">🔁 清空所有内容并重填</button>
                 </div>
               </div>
               <div class="sub-hint" style="margin-top:0;margin-bottom:10px;">自动填写的过程中请勿操作鼠标和键盘，填写完毕后会提示并停在提交审核前由你确认</div>
@@ -15923,6 +16299,42 @@
         </div>
       </div>
     </div>
+
+    <!-- Custom Cover Add Modal -->
+    <div id="customCoverModal" class="modal hidden">
+      <div class="modal-shell" style="max-width:540px;">
+        <button type="button" class="modal-close-outer" id="closeCustomCoverModal">✕</button>
+        <div class="modal-content">
+          <div class="modal-header"><h3>🖼️ 自行添加专辑封面</h3></div>
+          <div class="custom-cover-section">
+            <div class="custom-cover-sec-title">① 直接 Ctrl+V 粘贴图片文件</div>
+            <div id="customCoverPasteZone" class="custom-cover-paste-zone" tabindex="0">
+              <div>复制图片或截图后，直接按 <span class="custom-cover-kbd">Ctrl</span> + <span class="custom-cover-kbd">V</span> 粘贴即可导入</div>
+              <div style="font-size:11.5px;color:#64748b;margin-top:4px;">也支持将电脑中的图片直接拖拽到此虚线框内</div>
+              <div style="margin-top:8px;">
+                <button id="btnCustomCoverClipboard" type="button" class="btn btn-secondary btn-xs">📋 从剪贴板读取图片</button>
+              </div>
+            </div>
+          </div>
+          <div class="custom-cover-section">
+            <div class="custom-cover-sec-title">② 添加本地计算机文件</div>
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <input id="customCoverFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/*" class="hidden" />
+              <button id="btnCustomCoverPickFile" type="button" class="btn btn-secondary btn-sm">📁 选择本地图片文件</button>
+              <span style="font-size:12px;color:#64748b;">支持 JPG / PNG / WebP / BMP / GIF，添加后自动转为 1:1 合规封面</span>
+            </div>
+          </div>
+          <div class="custom-cover-section">
+            <div class="custom-cover-sec-title">③ 添加图片 Web 链接进行解析</div>
+            <div class="search-bar" style="gap:8px;">
+              <input id="customCoverUrlInput" type="url" placeholder="粘贴图片直链（如 https://.../cover.jpg），按 Enter 解析" />
+              <button id="btnFetchCustomCoverUrl" type="button" class="btn btn-primary btn-sm">🔗 解析图片</button>
+            </div>
+          </div>
+          <div id="customCoverStatus" class="custom-cover-status hidden"></div>
+        </div>
+      </div>
+    </div>
   `;
 
   // =========================================================================
@@ -15991,9 +16403,25 @@
       expandedCandTracks: new Set(),
       webCovers: [],
       localCovers: [],
+      customCovers: [],
       selectedCover: null,
       processedCover: null,
       coverMode: "auto",
+      ncmCheckSeq: 0,
+      ncmCheck: {
+        loading: false,
+        progress: "",
+        queryKey: "",
+        album: "",
+        artists: [],
+        year: "",
+        tracks: [],
+        result: null,
+        error: "",
+        rateLimited: false,
+        collapsed: false,
+        trigger: "",
+      },
       origAlbumTitle: null,
       formatSourceAlbumTitle: null,
       fmtDone: { album: false, tracks: false, unlinked: false, all: false },
@@ -17542,6 +17970,542 @@
       showSearchErrors(remainingErrs);
     }
 
+    // --- Step 1: NetEase Resource Existence Check (reuses lib/ncm-resource-core.js) ---
+    function splitArtistQueryForNcmCheck(rawArtist) {
+      const s = String(rawArtist || "").trim();
+      if (!s) return [];
+      const parts = s
+        .split(/\s*(?:\/|&|、|,|，|\bfeat\.?\b|\bft\.?\b|\bwith\b|\band\b)\s*/i)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      return parts.length ? parts : [s];
+    }
+
+    function buildLocalTracksForNcmCheck() {
+      const files = Array.isArray(state.localFiles) ? state.localFiles : [];
+      if (!files.length) return [];
+      const supportedLossless = files.filter((f) => f && f.is_lossless && isAudioFormatSupported(f.ext || f.file_name));
+      const supportedAny = files.filter((f) => f && isAudioFormatSupported(f.ext || f.file_name));
+      const pool = supportedLossless.length ? supportedLossless : supportedAny.length ? supportedAny : files;
+      return pool
+        .map((f) => {
+          const fallbackTitle = getStem(f.file_name)
+            .replace(/^\s*(?:cd\d+[-_\s.]*)?\d{1,3}\s*[-._\s]+\s*/, "")
+            .replace(/_/g, " ")
+            .trim();
+          const title = String(f.tag_title || fallbackTitle || getStem(f.file_name) || "").trim();
+          return {
+            title,
+            durationSec: Number.isFinite(Number(f.duration_sec)) && Number(f.duration_sec) > 0 ? Math.round(Number(f.duration_sec)) : null,
+          };
+        })
+        .filter((t) => t.title);
+    }
+
+    function buildCandidateTracksForNcmCheck(cand) {
+      if (!cand || !Array.isArray(cand.tracks) || !cand.tracks.length) return [];
+      return cand.tracks
+        .map((t) => ({
+          title: String((t && t.title) || "").trim(),
+          durationSec: Number.isFinite(Number(t && t.duration_sec)) && Number(t.duration_sec) > 0 ? Math.round(Number(t.duration_sec)) : null,
+        }))
+        .filter((t) => t.title);
+    }
+
+    function buildNcmCheckInput(overrides = {}) {
+      const album = String(
+        overrides.album !== undefined
+          ? overrides.album
+          : $("searchAlbum").value.trim() ||
+              (state.localProfile && state.localProfile.album) ||
+              $("fTitle").value.trim() ||
+              ""
+      ).trim();
+
+      let artists = [];
+      if (Array.isArray(overrides.artists)) {
+        artists = overrides.artists.map((a) => String(a || "").trim()).filter(Boolean);
+      } else if (typeof overrides.artists === "string" && overrides.artists.trim()) {
+        artists = splitArtistQueryForNcmCheck(overrides.artists);
+      } else {
+        const searchArt = $("searchArtist").value.trim();
+        if (searchArt) {
+          artists = splitArtistQueryForNcmCheck(searchArt);
+        } else if (state.localProfile && state.localProfile.artist) {
+          artists = splitArtistQueryForNcmCheck(state.localProfile.artist);
+        } else if (Array.isArray(state.albumArtists) && state.albumArtists.length) {
+          artists = state.albumArtists.map((a) => String((a && a.name) || "").trim()).filter(Boolean);
+        }
+      }
+
+      const year = String(
+        overrides.year !== undefined && overrides.year !== null
+          ? overrides.year
+          : (state.localProfile && state.localProfile.year) ||
+              (($("fDate").value.trim().match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || "")
+      ).trim();
+
+      let tracks = [];
+      if (Array.isArray(overrides.tracks)) {
+        tracks = overrides.tracks.filter((t) => t && String(t.title || "").trim());
+      } else if (state.localFiles && state.localFiles.length) {
+        tracks = buildLocalTracksForNcmCheck();
+      } else if (state.tracks && state.tracks.length) {
+        tracks = state.tracks
+          .map((t) => ({
+            title: String((t && t.title) || "").trim(),
+            durationSec: Number.isFinite(Number(t && t.duration_sec)) && Number(t.duration_sec) > 0 ? Math.round(Number(t.duration_sec)) : null,
+          }))
+          .filter((t) => t.title);
+      } else if (state.candidates && state.candidates.length) {
+        const topWithTracks = state.candidates.find((c) => c && Array.isArray(c.tracks) && c.tracks.length);
+        if (topWithTracks) tracks = buildCandidateTracksForNcmCheck(topWithTracks);
+      }
+
+      const trackHeadSig = tracks
+        .slice(0, 3)
+        .map((t) => String(t.title || "").toLowerCase().trim())
+        .join("|");
+      const queryKey = [
+        album.toLowerCase(),
+        artists.map((a) => a.toLowerCase()).join(","),
+        tracks.length ? `t${tracks.length}:${trackHeadSig}` : "t0",
+      ].join("::");
+
+      return { album, artists, year, tracks, queryKey };
+    }
+
+    function formatNcmExistCount(n) {
+      const num = Number(n);
+      if (!Number.isFinite(num) || num < 0) return "";
+      if (num >= 10000) return `${(num / 10000).toFixed(num >= 100000 ? 0 : 1)}w`;
+      if (num >= 1000) return `${(num / 1000).toFixed(1)}k`;
+      return String(num);
+    }
+
+    function renderNcmExistPlayabilityPill(p) {
+      if (!p) return "";
+      if (p.overallStatus === "free") return `<span class="ncm-exist-pill green">🟢 ${escapeHtml(p.overallLabel)}</span>`;
+      if (p.overallStatus === "vip") return `<span class="ncm-exist-pill amber">🟡 ${escapeHtml(p.overallLabel)}</span>`;
+      if (p.overallStatus === "partial") return `<span class="ncm-exist-pill amber">🟠 ${escapeHtml(p.overallLabel)}</span>`;
+      if (p.overallStatus === "paid") return `<span class="ncm-exist-pill amber">💰 ${escapeHtml(p.overallLabel)}</span>`;
+      return `<span class="ncm-exist-pill red">⚫ ${escapeHtml(p.overallLabel)}</span>`;
+    }
+
+    function renderNcmExistSourcePill(p) {
+      if (!p) return "";
+      if (p.sourceType === "licensed") return `<span class="ncm-exist-pill blue">版权库</span>`;
+      if (p.sourceType === "mixed") {
+        const lc = p.counts && Number.isFinite(p.counts.licensed) ? p.counts.licensed : 0;
+        const cc = p.counts && Number.isFinite(p.counts.community) ? p.counts.community : 0;
+        return `<span class="ncm-exist-pill amber">混合来源 (${lc}版权/${cc}用户上传)</span>`;
+      }
+      return `<span class="ncm-exist-pill slate">用户上传</span>`;
+    }
+
+    function renderNcmExistTrackStatusBadge(playability) {
+      if (!playability) return `<span class="ncm-exist-pill slate">-</span>`;
+      if (playability.status === "free") return `<span class="ncm-exist-pill green">免费</span>`;
+      if (playability.status === "vip_sq") return `<span class="ncm-exist-pill green">免费/VIP无损</span>`;
+      if (playability.status === "vip") return `<span class="ncm-exist-pill amber">VIP</span>`;
+      if (playability.status === "paid") return `<span class="ncm-exist-pill amber">数字专辑</span>`;
+      return `<span class="ncm-exist-pill red">灰歌</span>`;
+    }
+
+    function renderNcmExistTrackQualityBadge(playability) {
+      if (!playability || playability.status === "grey" || !playability.quality || playability.quality === "无音源") {
+        return `<span style="color:#94a3b8">-</span>`;
+      }
+      const q = playability.quality;
+      let cls = "slate";
+      if (q === "超清母带" || q === "沉浸环绕" || q === "Hi-Res") cls = "purple";
+      else if (q === "SQ 无损") cls = "green";
+      else if (q === "HQ 320k") cls = "blue";
+      return `<span class="ncm-exist-pill ${cls}">${escapeHtml(q)}</span>`;
+    }
+
+    function renderNcmExistPanel() {
+      const panel = $("ncmExistPanel");
+      if (!panel) return;
+      const st = state.ncmCheck;
+      if (!st || (!st.loading && !st.result && !st.error)) {
+        panel.classList.add("hidden");
+        panel.innerHTML = "";
+        return;
+      }
+
+      const Core = getNcmResourceCore();
+      const fmtSec = (sec) => (Core && typeof Core.formatSec === "function" ? Core.formatSec(sec) : sec ? `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, "0")}` : "-");
+      const queryLabel = [st.album, (st.artists || []).join(" / ")].filter(Boolean).join(" · ");
+      const manualSearchQ = encodeURIComponent(`${st.album || ""} ${(st.artists && st.artists[0]) || ""}`.trim());
+      const manualSearchUrl = `https://music.163.com/#/search/m/?s=${manualSearchQ}&type=10`;
+
+      panel.classList.remove("hidden", "is-loading", "is-found", "is-found-grey", "is-clear", "is-warn");
+
+      if (st.loading) {
+        panel.classList.add("is-loading");
+        panel.innerHTML = `
+          <div class="ncm-exist-head">
+            <div class="ncm-exist-head-left">
+              <span>⏳ 网易云曲库查重检测中：${escapeHtml(st.progress || "正在检索网易云曲库...")}</span>
+              ${queryLabel ? `<span style="font-weight:500;color:#475569;font-size:12px;">（${escapeHtml(queryLabel)}）</span>` : ""}
+            </div>
+            <div class="ncm-exist-head-actions">
+              <a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" style="text-decoration:none;">🔍 网页手动搜 ↗</a>
+            </div>
+          </div>`;
+        return;
+      }
+
+      if (st.error) {
+        panel.classList.add("is-warn");
+        panel.innerHTML = `
+          <div class="ncm-exist-head">
+            <div class="ncm-exist-head-left">
+              <span>${st.rateLimited ? "⚠️" : "❌"} 网易云曲库查重未完成：${escapeHtml(st.error)}</span>
+            </div>
+            <div class="ncm-exist-head-actions">
+              <button type="button" data-ncm-act="recheck" class="btn btn-secondary btn-xs">🔄 重新检测</button>
+              <a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" style="text-decoration:none;">🔍 网页手动搜 ↗</a>
+            </div>
+          </div>`;
+        const reBtn = panel.querySelector('[data-ncm-act="recheck"]');
+        if (reBtn) reBtn.addEventListener("click", () => runNcmResourceCheck({ force: true, trigger: "manual" }));
+        return;
+      }
+
+      const res = st.result;
+      const matches = (res && Array.isArray(res.matches) && res.matches) || [];
+      const hasExactMatch = matches.some((m) => m && m.matchLevel === "exact");
+      const canManualMb = !!(res && !hasExactMatch && !res.mbRescueAttempted);
+
+      if (!matches.length) {
+        const isAmb = !!(res && res.isUltraAmbiguous);
+        panel.classList.add(isAmb ? "is-warn" : "is-clear");
+        const mbNote = res && res.mbRescueRateLimited ? "（跨语种补搜暂时受限）" : "";
+        const headText = isAmb
+          ? `⚠️ 网易云查重：专辑/艺人/曲目名均为极高重名短词，无法自动排除重复，建议点击右侧手动确认`
+          : `✅ 网易云曲库暂未检测到《${st.album}》收录${mbNote}，可继续上传`;
+        panel.innerHTML = `
+          <div class="ncm-exist-head">
+            <div class="ncm-exist-head-left"><span>${escapeHtml(headText)}</span></div>
+            <div class="ncm-exist-head-actions">
+              ${canManualMb ? `<button type="button" data-ncm-act="force-mb" class="btn btn-secondary btn-xs" title="通过 MusicBrainz 查询跨语种译名与艺人化名/成员后再补搜网易云">🌐 跨语种/化名补搜</button>` : ""}
+              <button type="button" data-ncm-act="recheck" class="btn btn-secondary btn-xs">🔄 重新检测</button>
+              <a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" style="text-decoration:none;">🔍 网页手动搜 ↗</a>
+            </div>
+          </div>`;
+        const reBtn = panel.querySelector('[data-ncm-act="recheck"]');
+        if (reBtn) reBtn.addEventListener("click", () => runNcmResourceCheck({ force: true, trigger: "manual" }));
+        const mbBtn = panel.querySelector('[data-ncm-act="force-mb"]');
+        if (mbBtn) mbBtn.addEventListener("click", () => runNcmResourceCheck({ force: true, forceMusicBrainz: true, trigger: "manual_mb" }));
+        return;
+      }
+
+      const anyPlayable = matches.some((m) => m && m.playability && (m.playability.playableCount > 0 || m.playability.overallStatus === "paid"));
+      panel.classList.add(anyPlayable ? "is-found" : "is-found-grey");
+      const headSummary = anyPlayable
+        ? `⚠️ 网易云曲库已检测到收录（${matches.length} 个候选），上传前请确认是否重复，或直接去换源/改资料`
+        : `ℹ️ 网易云已有该专辑条目（共 ${matches.length} 个候选，当前均无可用音源/全灰），请核对是否直接去换源补传音频`;
+
+      const xl = res && res.crossLanguageAliases;
+      const xlTags = xl
+        ? [...(xl.artists || []).slice(0, 2), ...(xl.relatedArtists || []).slice(0, 2), ...(xl.albums || []).slice(0, 2)]
+        : [];
+      const xlHtml = xlTags.length
+        ? `<div class="ncm-exist-subnote" style="color:#1d4ed8;">🌐 跨语种/关联补搜命中词：${escapeHtml(xlTags.slice(0, 4).join(" / "))}</div>`
+        : "";
+      const partialHtml = res && res.rateLimitedPartial
+        ? `<div class="ncm-exist-subnote" style="color:#b45309;">⚠️ 部分补充检索触发了网易云冷却保护，当前仅展示已命中的结果。</div>`
+        : "";
+
+      const cardsHtml = matches
+        .map((m, idx) => {
+          const levelPillCls = m.matchLevel === "exact" ? "green" : m.matchLevel === "reissue" ? "blue" : "amber";
+          const align = m.alignment;
+          const totalTracks = (m.playability && m.playability.counts && m.playability.counts.total) || 0;
+          const trackMatchText =
+            align && align.sourceCount > 0
+              ? `曲目对照 ${align.matchedCount}/${align.sourceCount} 首（网易云共 ${totalTracks} 首）`
+              : `网易云共 ${totalTracks} 首`;
+          const ncmReleaseDate =
+            m.publishDate ||
+            (m.publishTime && Core && typeof Core.formatPublishDate === "function" ? Core.formatPublishDate(m.publishTime) : "") ||
+            (m.year ? String(m.year) : "");
+          const subCountHtml =
+            m.stats && m.stats.subCount !== null
+              ? `<span class="ncm-exist-pill slate" title="网易云收藏数：${m.stats.subCount.toLocaleString("zh-CN")}">♥ 收藏 ${escapeHtml(formatNcmExistCount(m.stats.subCount))}</span>`
+              : "";
+          const commentCountHtml =
+            m.stats && m.stats.commentCount !== null
+              ? `<span class="ncm-exist-pill slate" title="网易云评论数：${m.stats.commentCount.toLocaleString("zh-CN")}">💬 评论 ${escapeHtml(formatNcmExistCount(m.stats.commentCount))}</span>`
+              : "";
+          const switchUrl = `https://music.163.com/#/wiki/album?albumId=${encodeURIComponent(String(m.id || ""))}`;
+
+          let rowsHtml = "";
+          if (align && align.sourceCount > 0) {
+            rowsHtml = align.pairs
+              .map((pair) => {
+                const sTitle = escapeHtml(pair.source.title);
+                const sDur = fmtSec(pair.source.durationSec);
+                if (!pair.matched || !pair.ncm) {
+                  return `<tr>
+                    <td>${pair.source.index}</td>
+                    <td>${sTitle} <span style="color:#94a3b8">(${sDur})</span></td>
+                    <td class="ncm-exist-missing">未匹配到对应曲目</td>
+                    <td><span class="ncm-exist-pill red">缺失</span></td>
+                    <td>-</td>
+                    <td>-</td>
+                  </tr>`;
+                }
+                const n = pair.ncm;
+                const nDur = fmtSec(n.durationSec);
+                const srcPill = n.isLicensed
+                  ? `<span class="ncm-exist-pill blue">版权</span>`
+                  : `<span class="ncm-exist-pill slate">用户上传</span>`;
+                return `<tr>
+                  <td>${pair.source.index}</td>
+                  <td>${sTitle} <span style="color:#94a3b8">(${sDur})</span></td>
+                  <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a> <span style="color:#94a3b8">(${nDur})</span></td>
+                  <td>${renderNcmExistTrackStatusBadge(n.playability)}</td>
+                  <td>${renderNcmExistTrackQualityBadge(n.playability)}</td>
+                  <td>${srcPill}</td>
+                </tr>`;
+              })
+              .join("");
+          } else {
+            rowsHtml = ((m.playability && m.playability.tracks) || [])
+              .map((n) => {
+                const srcPill = n.isLicensed
+                  ? `<span class="ncm-exist-pill blue">版权</span>`
+                  : `<span class="ncm-exist-pill slate">用户上传</span>`;
+                return `<tr>
+                  <td>${n.index}</td>
+                  <td><a href="${escapeHtml(n.webUrl)}" target="_blank" rel="noopener">${escapeHtml(n.title)}</a></td>
+                  <td>${fmtSec(n.durationSec)}</td>
+                  <td>${renderNcmExistTrackStatusBadge(n.playability)}</td>
+                  <td>${renderNcmExistTrackQualityBadge(n.playability)}</td>
+                  <td>${srcPill}</td>
+                </tr>`;
+              })
+              .join("");
+          }
+          const tableHead =
+            align && align.sourceCount > 0
+              ? `<tr><th style="width:28px;">#</th><th>本地/参考曲目</th><th>网易云对应曲目</th><th style="width:76px;">权限</th><th style="width:76px;">音质</th><th style="width:68px;">来源</th></tr>`
+              : `<tr><th style="width:28px;">#</th><th>网易云曲目</th><th style="width:52px;">时长</th><th style="width:76px;">权限</th><th style="width:76px;">音质</th><th style="width:68px;">来源</th></tr>`;
+
+          return `
+            <div class="ncm-exist-card level-${escapeHtml(m.matchLevel)}">
+              <div class="ncm-exist-card-main">
+                ${m.coverUrl ? `<img class="ncm-exist-cover" src="${escapeHtml(m.coverUrl)}" referrerpolicy="no-referrer" alt="" />` : `<div class="ncm-exist-cover"></div>`}
+                <div class="ncm-exist-info">
+                  <div class="ncm-exist-title-row">
+                    <span class="ncm-exist-title">${escapeHtml(m.name)}</span>
+                    <span class="ncm-exist-pill ${levelPillCls}">${escapeHtml(m.matchLabel)} · ${m.confidence}%</span>
+                  </div>
+                  <div class="ncm-exist-meta">
+                    <span>艺人：<strong>${escapeHtml((m.artists || []).join(" / ") || "未知")}</strong></span>
+                    ${ncmReleaseDate ? `<span>发行：${escapeHtml(ncmReleaseDate)}</span>` : ""}
+                    ${m.company ? `<span>厂牌：${escapeHtml(m.company)}</span>` : ""}
+                    <span>${escapeHtml(trackMatchText)}</span>
+                  </div>
+                  <div class="ncm-exist-badges">
+                    ${renderNcmExistPlayabilityPill(m.playability)}
+                    <span class="ncm-exist-pill slate">最高音质：${escapeHtml((m.playability && m.playability.bestQualityLabel) || "-")}</span>
+                    ${renderNcmExistSourcePill(m.playability)}
+                    ${subCountHtml}
+                    ${commentCountHtml}
+                    ${m.matchedUnderAlias ? `<span class="ncm-exist-pill purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
+                  </div>
+                  <div class="ncm-exist-actions">
+                    <a href="${escapeHtml(m.webUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-xs">🌐 网页打开专辑</a>
+                    ${m.artistWebUrl ? `<a href="${escapeHtml(m.artistWebUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">👤 网易云艺人页</a>` : ""}
+                    <a href="${escapeHtml(switchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" title="打开该专辑的网易云资料修改页（可配合自动换源助手一键换源/改资料）">🛠️ 去换源/改资料</a>
+                    <button type="button" class="btn btn-ghost btn-xs" data-ncm-tracks-toggle="${idx}">📋 展开曲目对照</button>
+                  </div>
+                </div>
+              </div>
+              <div id="ncmExistTracks_${idx}" class="ncm-exist-tracks-wrap hidden">
+                <table class="ncm-exist-tracks-table">
+                  <thead>${tableHead}</thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      panel.innerHTML = `
+        <div class="ncm-exist-head">
+          <div class="ncm-exist-head-left"><span>${escapeHtml(headSummary)}</span></div>
+          <div class="ncm-exist-head-actions">
+            ${canManualMb ? `<button type="button" data-ncm-act="force-mb" class="btn btn-secondary btn-xs" title="通过 MusicBrainz 查询跨语种译名与艺人化名/成员后再补搜网易云">🌐 跨语种/化名补搜</button>` : ""}
+            <button type="button" data-ncm-act="recheck" class="btn btn-secondary btn-xs">🔄 重新检测</button>
+            <a href="${escapeHtml(manualSearchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" style="text-decoration:none;">🔍 网页手动搜 ↗</a>
+            <button type="button" data-ncm-act="toggle-collapse" class="btn btn-ghost btn-xs">${st.collapsed ? "展开详情 ▾" : "收起 ▴"}</button>
+          </div>
+        </div>
+        <div class="ncm-exist-body${st.collapsed ? " hidden" : ""}">
+          ${xlHtml}
+          ${partialHtml}
+          ${cardsHtml}
+        </div>`;
+
+      const reBtn = panel.querySelector('[data-ncm-act="recheck"]');
+      if (reBtn) reBtn.addEventListener("click", () => runNcmResourceCheck({ force: true, trigger: "manual" }));
+      const mbBtn = panel.querySelector('[data-ncm-act="force-mb"]');
+      if (mbBtn) mbBtn.addEventListener("click", () => runNcmResourceCheck({ force: true, forceMusicBrainz: true, trigger: "manual_mb" }));
+      const colBtn = panel.querySelector('[data-ncm-act="toggle-collapse"]');
+      if (colBtn) {
+        colBtn.addEventListener("click", () => {
+          state.ncmCheck.collapsed = !state.ncmCheck.collapsed;
+          renderNcmExistPanel();
+        });
+      }
+      panel.querySelectorAll("button[data-ncm-tracks-toggle]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const idx = btn.dataset.ncmTracksToggle;
+          const wrap = panel.querySelector(`#ncmExistTracks_${idx}`);
+          if (!wrap) return;
+          const willOpen = wrap.classList.contains("hidden");
+          wrap.classList.toggle("hidden", !willOpen);
+          btn.textContent = willOpen ? "📋 收起曲目对照" : "📋 展开曲目对照";
+        });
+      });
+    }
+
+    async function runNcmResourceCheck(opts = {}) {
+      const force = !!opts.force;
+      const forceMusicBrainz = !!opts.forceMusicBrainz;
+      const trigger = opts.trigger || "manual";
+      const engine = getNcmResourceEngine();
+      if (!engine) {
+        if (force) {
+          state.ncmCheck = {
+            ...state.ncmCheck,
+            loading: false,
+            error: "资源检测核心库尚未加载，请刷新页面或重新安装最新脚本后再试。",
+            rateLimited: false,
+            result: null,
+          };
+          renderNcmExistPanel();
+        }
+        return;
+      }
+
+      const input = buildNcmCheckInput(opts);
+      if (!input.album) {
+        if (force) alert("请先输入专辑名称或导入本地音频文件夹");
+        return;
+      }
+
+      if (
+        !force &&
+        !forceMusicBrainz &&
+        state.ncmCheck.queryKey === input.queryKey &&
+        (state.ncmCheck.loading || state.ncmCheck.result)
+      ) {
+        return;
+      }
+
+      const seq = (state.ncmCheckSeq = (state.ncmCheckSeq || 0) + 1);
+      state.ncmCheck = {
+        loading: true,
+        progress: forceMusicBrainz ? "正在通过 MusicBrainz 跨语种/化名补搜..." : "正在检索网易云曲库...",
+        queryKey: input.queryKey,
+        album: input.album,
+        artists: input.artists,
+        year: input.year,
+        tracks: input.tracks,
+        result: null,
+        error: "",
+        rateLimited: false,
+        collapsed: false,
+        trigger,
+      };
+      renderNcmExistPanel();
+
+      try {
+        if (force && typeof engine.clearSearchCache === "function") {
+          engine.clearSearchCache();
+        }
+        const res = await engine.detectAlbumResources({
+          album: input.album,
+          artists: input.artists,
+          year: input.year,
+          tracks: input.tracks,
+          discogsToken: (state.settings && state.settings.discogs_token) || "",
+          forceMusicBrainz,
+          onProgress: (msg) => {
+            if (state.ncmCheckSeq !== seq) return;
+            state.ncmCheck.progress = msg;
+            renderNcmExistPanel();
+          },
+        });
+        if (state.ncmCheckSeq !== seq) return;
+        if (!res || !res.ok) {
+          state.ncmCheck = {
+            ...state.ncmCheck,
+            loading: false,
+            result: null,
+            error: (res && res.error) || "检测失败",
+            rateLimited: !!(res && res.rateLimited),
+          };
+        } else {
+          state.ncmCheck = {
+            ...state.ncmCheck,
+            loading: false,
+            result: res,
+            error: "",
+            rateLimited: false,
+          };
+        }
+        renderNcmExistPanel();
+      } catch (e) {
+        if (state.ncmCheckSeq !== seq) return;
+        state.ncmCheck = {
+          ...state.ncmCheck,
+          loading: false,
+          result: null,
+          error: (e && e.message) || String(e),
+          rateLimited: false,
+        };
+        renderNcmExistPanel();
+      }
+    }
+
+    function enrichNcmCheckAfterMetadataSearch(topCand) {
+      if (!topCand) return;
+      const candTracks = buildCandidateTracksForNcmCheck(topCand);
+      if (!candTracks.length) return;
+      const st = state.ncmCheck;
+      if (!st || st.loading || st.error || st.rateLimited || !st.result) return;
+      if (st.tracks && st.tracks.length > 0) return;
+
+      const Core = getNcmResourceCore();
+      const matches = Array.isArray(st.result.matches) ? st.result.matches : [];
+      if (matches.length && Core && typeof Core.alignTracklists === "function") {
+        matches.forEach((m) => {
+          if (m && m.playability && Array.isArray(m.playability.tracks)) {
+            m.alignment = Core.alignTracklists(candTracks, m.playability.tracks);
+          }
+        });
+        st.tracks = candTracks;
+        renderNcmExistPanel();
+      } else if (!matches.length && !st.result.rateLimitedPartial && candTracks.length >= 2) {
+        // Initial check without tracks missed -> automatically retry once with discovered tracks for reverse track lookup!
+        const candYear = ((String(topCand.release_date || "").match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || st.year || "");
+        void runNcmResourceCheck({
+          trigger: "search_enrich",
+          album: st.album,
+          artists: st.artists,
+          year: candYear,
+          tracks: candTracks,
+        });
+      }
+    }
+
     async function doSearch() {
       const album = $("searchAlbum").value.trim();
       const artist = $("searchArtist").value.trim();
@@ -17611,6 +18575,12 @@
       $("searchErrors").classList.add("hidden");
       $("bestMatchBanner").classList.add("hidden");
       if ($("filteredCandidatesWrap")) $("filteredCandidatesWrap").classList.add("hidden");
+      // Trigger NetEase resource existence check concurrently (auto-deduped if already checked for same album/tracks)
+      void runNcmResourceCheck({
+        trigger: "search",
+        album,
+        artists: splitArtistQueryForNcmCheck(artist),
+      });
       state.candidates = [];
       state.filteredCandidates = [];
       state.selectedCandidateIdx = -1;
@@ -17695,6 +18665,10 @@
         }
         renderCoverPool();
         probeWebCovers();
+        if (state.candidates.length) {
+          const topCand = state.candidates.find((c) => c && Array.isArray(c.tracks) && c.tracks.length) || state.candidates[0];
+          enrichNcmCheckAfterMetadataSearch(topCand);
+        }
       } catch (e) {
         if (state.searchSeq !== searchSeq) return;
         hideSearchProgress();
@@ -17742,6 +18716,17 @@
         renderExtCheckMenu();
         $("searchStatus").textContent = `已成功解析 ${cand.platform} 专辑《${cand.title}》并加入候选列表（点“选用”即可套用）。`;
         $("directReleaseUrl").value = "";
+        if (cand.title) {
+          const candArtists = (cand.artists || []).map((a) => String((a && a.name) || a || "").trim()).filter(Boolean);
+          const candYear = ((String(cand.release_date || "").match(/\b(19\d{2}|20\d{2})\b/) || [])[1] || "");
+          void runNcmResourceCheck({
+            trigger: "direct_url",
+            album: cand.title,
+            artists: candArtists,
+            year: candYear,
+            tracks: buildCandidateTracksForNcmCheck(cand),
+          });
+        }
       } finally {
         $("btnParseDirectUrl").disabled = false;
       }
@@ -19180,7 +20165,79 @@
 
     // --- Step 3: Covers ---
     function getAllCovers() {
-      return [...state.webCovers, ...state.localCovers];
+      return [...state.webCovers, ...state.localCovers, ...state.customCovers];
+    }
+
+    function showCustomCoverStatus(msg, kind = "") {
+      const box = $("customCoverStatus");
+      if (!box) return;
+      if (!msg) {
+        box.classList.add("hidden");
+        box.classList.remove("error", "ok");
+        box.textContent = "";
+        return;
+      }
+      box.textContent = msg;
+      box.classList.remove("hidden", "error", "ok");
+      if (kind === "error") box.classList.add("error");
+      else if (kind === "ok") box.classList.add("ok");
+    }
+
+    function openCustomCoverModal() {
+      showCustomCoverStatus("");
+      if ($("customCoverUrlInput")) $("customCoverUrlInput").value = "";
+      if ($("customCoverFileInput")) $("customCoverFileInput").value = "";
+      $("customCoverModal").classList.remove("hidden");
+      requestAnimationFrame(() => {
+        if ($("customCoverPasteZone")) $("customCoverPasteZone").focus();
+      });
+    }
+
+    function closeCustomCoverModal() {
+      $("customCoverModal").classList.add("hidden");
+      showCustomCoverStatus("");
+    }
+
+    async function addCustomCoverFromBlob(blob, sourceTitle, detailLabel, origUrl = null) {
+      if (!blob) throw new Error("未读取到有效图片数据");
+      showCustomCoverStatus("⏳ 正在解析图片分辨率并加入封面池...");
+      const cov = await buildLocalCoverCandidate(blob, sourceTitle, detailLabel);
+      cov.isCustom = true;
+      if (origUrl) cov.url = origUrl;
+      if (!cov.width || !cov.height) {
+        if (cov.preview_url) {
+          try { URL.revokeObjectURL(cov.preview_url); } catch (_) {}
+        }
+        throw new Error("无法解码该图片，请确认文件或链接是有效的图片格式（JPG / PNG / WebP / GIF / BMP）");
+      }
+      const resEval = evaluateCoverResolution(cov.width, cov.height);
+      if (!resEval.allowed) {
+        if (cov.preview_url) {
+          try { URL.revokeObjectURL(cov.preview_url); } catch (_) {}
+        }
+        throw new Error(`${resEval.message}，请换一张分辨率高于 300×300 的图片`);
+      }
+      state.customCovers.push(cov);
+      closeCustomCoverModal();
+      renderCoverPool();
+      await selectCover(cov, "auto");
+    }
+
+    function removeCustomCover(coverId) {
+      const idx = state.customCovers.findIndex((c) => c && c.id === coverId);
+      if (idx < 0) return;
+      const [removed] = state.customCovers.splice(idx, 1);
+      if (removed && removed.preview_url && String(removed.preview_url).startsWith("blob:")) {
+        try { URL.revokeObjectURL(removed.preview_url); } catch (_) {}
+      }
+      if (state.selectedCover && state.selectedCover.id === coverId) {
+        state.selectedCover = null;
+        state.processedCover = null;
+        $("processedCoverBox").innerHTML = `<span class="empty-cell">请在左侧点选一张封面</span>`;
+        $("coverModeBtns").classList.add("hidden");
+        $("coverMetaInfo").textContent = "";
+      }
+      renderCoverPool();
     }
 
     async function probeWebCovers() {
@@ -19211,14 +20268,11 @@
       const srcHint = $("coverPoolSourceHint");
       const all = getAllCovers();
       if (srcHint) srcHint.classList.toggle("hidden", !all.length);
-      if (!all.length) {
-        if (coverFloatSource === "pool") hideCoverFloatPreview();
-        grid.classList.add("is-empty");
-        grid.innerHTML = `<div class="empty-cell">暂无封面候选</div>`;
-        return;
-      }
       grid.classList.remove("is-empty");
       grid.innerHTML = "";
+      if (!all.length && coverFloatSource === "pool") {
+        hideCoverFloatPreview();
+      }
       let maxAllowedPixels = 0;
       all.forEach((c) => {
         if (!c || !(c.width > 0 && c.height > 0)) return;
@@ -19250,7 +20304,10 @@
             ${thumbSrc ? `<img src="${escapeHtml(thumbSrc)}" alt="${escapeHtml(c.source)}" /><span class="cover-hover-pill" tabindex="0" aria-label="悬浮查看大图">查看大图</span>` : `<span class="sub-hint">加载中</span>`}
           </div>
           <div class="cover-info">
-            <div class="cover-source">${escapeHtml(c.source)}</div>
+            <div class="cover-source-row">
+              <div class="cover-source" title="${escapeHtml(c.source)}">${escapeHtml(c.source)}</div>
+              ${c.isCustom ? `<button type="button" class="cover-remove-btn" title="移除该手动添加的封面" aria-label="移除该封面">✕</button>` : ""}
+            </div>
             ${editionText ? `<div class="cover-edition" title="${escapeHtml(editionText)}">${escapeHtml(editionText)}</div>` : ""}
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
@@ -19269,6 +20326,14 @@
           hoverPill.addEventListener("focus", openPreview);
           hoverPill.addEventListener("blur", hideCoverFloatPreview);
         }
+        const removeBtn = item.querySelector(".cover-remove-btn");
+        if (removeBtn) {
+          removeBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            hideCoverFloatPreview();
+            removeCustomCover(c.id);
+          });
+        }
         if (!disallowed) {
           item.addEventListener("click", () => {
             hideCoverFloatPreview();
@@ -19277,6 +20342,32 @@
         }
         grid.appendChild(item);
       });
+
+      // Always append the dashed "+ 自行添加封面" card at the end of the cover grid
+      const addCard = document.createElement("div");
+      addCard.id = "btnAddCustomCoverCard";
+      addCard.className = "cover-add-card";
+      addCard.tabIndex = 0;
+      addCard.setAttribute("role", "button");
+      addCard.setAttribute("aria-label", "自行添加封面");
+      addCard.title = "自行添加封面（支持 Ctrl+V 粘贴、本地图片文件或网络图片链接）";
+      addCard.innerHTML = `
+        <div class="cover-add-plus">＋</div>
+        <div class="cover-add-title">自行添加封面</div>
+        <div class="cover-add-sub">粘贴 / 本地 / 链接</div>`;
+      addCard.addEventListener("click", () => {
+        hideCoverFloatPreview();
+        openCustomCoverModal();
+      });
+      addCard.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          hideCoverFloatPreview();
+          openCustomCoverModal();
+        }
+      });
+      grid.appendChild(addCard);
+
       if (coverFloatSource === "pool" && !grid.querySelector(".cover-hover-pill:hover")) {
         hideCoverFloatPreview();
       }
@@ -19831,6 +20922,7 @@
         !!(state.autofillProgress && (state.autofillProgress.coverSig || state.autofillProgress.albumArtistsSig || Object.keys(state.autofillProgress.discs || {}).length > 0)) ||
         document.querySelectorAll("#songs .ant-table-wrapper tbody tr:not(.ant-table-measure-row):not(.ant-table-placeholder)").length > 0;
       const showExtra = hasHistory && state.tracks.some((t) => !!t._file);
+      const showMiniActions = hasHistory && !state.autofillRunning;
       if ($("btnRetryStuckAudio")) {
         $("btnRetryStuckAudio").classList.toggle("hidden", !showExtra);
         $("btnRetryStuckAudio").disabled = !!state.autofillRunning;
@@ -19839,9 +20931,42 @@
         $("btnRefillFresh").classList.toggle("hidden", !hasHistory);
         $("btnRefillFresh").disabled = !!state.autofillRunning;
       }
+      if ($("mpPostActions")) {
+        $("mpPostActions").classList.toggle("hidden", !showMiniActions);
+      }
       if ($("btnMiniRetryStuck")) {
         $("btnMiniRetryStuck").classList.toggle("hidden", !showExtra || !!state.autofillRunning);
+        $("btnMiniRetryStuck").disabled = !!state.autofillRunning;
       }
+      if ($("btnMiniUpdateMeta")) {
+        const mainBtn = $("btnStartAutofill");
+        if (mainBtn) {
+          $("btnMiniUpdateMeta").textContent = mainBtn.textContent;
+          $("btnMiniUpdateMeta").title = mainBtn.title || "同步更新文字/封面或继续自动填表";
+        }
+        $("btnMiniUpdateMeta").classList.toggle("hidden", !showMiniActions);
+        $("btnMiniUpdateMeta").disabled = !!state.autofillRunning;
+      }
+      if ($("btnMiniRefillFresh")) {
+        $("btnMiniRefillFresh").classList.toggle("hidden", !showMiniActions);
+        $("btnMiniRefillFresh").disabled = !!state.autofillRunning;
+      }
+      // When the bottom action bar already displays the continue/update button, keep the top duplicate resume button hidden
+      if ($("btnResumeAutofill") && showMiniActions) {
+        $("btnResumeAutofill").classList.add("hidden");
+      }
+    }
+
+    function confirmAndRefillFresh() {
+      if (state.autofillRunning) return;
+      if (
+        !confirm(
+          "确定清空当前网易云上传页面上的所有已填内容（包括专辑信息、艺人、已传曲目等），再从头重新填表并重新上传全部音频吗？\n\n提示：如果只是个别歌曲上传卡住或失败，建议直接点「🩹 重传卡住/失败音频」，无需清空重传。"
+        )
+      ) {
+        return;
+      }
+      startAutofill({ freshRestart: true });
     }
 
     async function executeRetryStuckAudio() {
@@ -19952,9 +21077,9 @@
         $("btnStartAutofill").title = "把工作台里刚改过的专辑信息、艺人、封面、歌名同步覆盖到当前网易云页面，跳过已上传的音频";
       } catch (e) {
         if (e && e.name === "AutofillAbortedError") {
-          appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。点击右下角「▶ 继续」即可自动接续未完成进度。");
+          appendLog("⏹ 已手动停止自动填表，页面操作已恢复解锁。点击下方「▶ 继续自动填表」即可自动接续未完成进度。");
           $("mpTitle").textContent = "⏹ 已停止自动填表（可续传）";
-          $("mpMsg").textContent = "已停止并解锁；点右上角「▶ 继续」即可自动接续";
+          $("mpMsg").textContent = "已停止并解锁；点下方「▶ 继续自动填表」即可自动接续";
           $("btnStartAutofill").textContent = "▶ 继续自动填表（自动接续进度）";
           if ($("btnResumeAutofill")) $("btnResumeAutofill").classList.remove("hidden");
         } else {
@@ -20516,6 +21641,7 @@
     renderAlbumArtists();
     renderTracklistSourceBar();
     renderPreImportBar();
+    renderCoverPool();
 
     // Preload saved default audio folder handle from IndexedDB asynchronously so user-gesture activation
     // is never consumed before calling showDirectoryPicker() on button click.
@@ -20690,6 +21816,17 @@
         executeRetryStuckAudio();
       });
     }
+    if ($("btnMiniUpdateMeta")) {
+      $("btnMiniUpdateMeta").addEventListener("click", () => {
+        if (state.autofillRunning) return;
+        startAutofill({ freshRestart: false });
+      });
+    }
+    if ($("btnMiniRefillFresh")) {
+      $("btnMiniRefillFresh").addEventListener("click", () => {
+        confirmAndRefillFresh();
+      });
+    }
     $("btnExpandFromMini").addEventListener("click", () => {
       $("wbOverlay").classList.remove("hidden");
       if (!state.autofillRunning) $("miniProgress").classList.add("hidden");
@@ -20738,6 +21875,22 @@
       state.bestMatchModified = false;
       state.expandedCandTracks.clear();
       state.discogsProbeStats = null;
+      state.ncmCheckSeq = (state.ncmCheckSeq || 0) + 1;
+      state.ncmCheck = {
+        loading: false,
+        progress: "",
+        queryKey: "",
+        album: "",
+        artists: [],
+        year: "",
+        tracks: [],
+        result: null,
+        error: "",
+        rateLimited: false,
+        collapsed: false,
+        trigger: "",
+      };
+      renderNcmExistPanel();
       renderCandidates();
 
       // Step 1: final metadata (restore default language & genre from settings)
@@ -20802,6 +21955,12 @@
       // Step 3: covers
       state.webCovers = [];
       state.localCovers = [];
+      (state.customCovers || []).forEach((c) => {
+        if (c && c.preview_url && String(c.preview_url).startsWith("blob:")) {
+          try { URL.revokeObjectURL(c.preview_url); } catch (_) {}
+        }
+      });
+      state.customCovers = [];
       state.selectedCover = null;
       state.processedCover = null;
       state.coverMode = "auto";
@@ -21359,6 +22518,19 @@
 
         renderPreImportBar();
         renderCoverPool();
+
+        // Trigger NetEase resource existence check right after local folder import
+        const checkAlb = $("searchAlbum").value.trim() || (state.localProfile && state.localProfile.album) || "";
+        const checkArt = $("searchArtist").value.trim() || (state.localProfile && state.localProfile.artist) || "";
+        if (checkAlb) {
+          void runNcmResourceCheck({
+            trigger: "local",
+            album: checkAlb,
+            artists: splitArtistQueryForNcmCheck(checkArt),
+            year: (state.localProfile && state.localProfile.year) || "",
+            tracks: buildLocalTracksForNcmCheck(),
+          });
+        }
       } catch (err) {
         alert("扫描本地文件夹失败：" + err.message);
         renderPreImportBar();
@@ -21613,17 +22785,171 @@
 
     $("btnStartAutofill").addEventListener("click", () => startAutofill({ freshRestart: false }));
     $("btnRetryStuckAudio").addEventListener("click", () => executeRetryStuckAudio());
-    $("btnRefillFresh").addEventListener("click", () => {
-      if (state.autofillRunning) return;
-      if (
-        !confirm(
-          "确定先清空当前页面已上传的曲目，再从头重新填表并重新上传全部音频吗？\n\n提示：如果只是个别歌曲上传卡住或失败，建议直接点「🩹 重传卡住/失败音频」，无需重传全部曲目。"
-        )
-      ) {
+    $("btnRefillFresh").addEventListener("click", () => confirmAndRefillFresh());
+
+    // Custom cover modal wiring (① Ctrl+V paste / drag-drop, ② local file picker, ③ image URL fetch)
+    const runCustomCoverUrlFetch = async () => {
+      const inp = $("customCoverUrlInput");
+      const btn = $("btnFetchCustomCoverUrl");
+      const rawUrl = String((inp && inp.value) || "").trim();
+      if (!rawUrl) {
+        showCustomCoverStatus("请先输入或粘贴图片链接（http:// 或 https://）。", "error");
+        if (inp) inp.focus();
         return;
       }
-      startAutofill({ freshRestart: true });
-    });
+      if (btn) btn.disabled = true;
+      showCustomCoverStatus("⏳ 正在下载并解析网络图片...");
+      try {
+        const fetched = await fetchCustomCoverFromUrl(rawUrl);
+        let urlLabel = rawUrl;
+        try {
+          const u = new URL(fetched.finalUrl);
+          const tail = u.pathname.split("/").filter(Boolean).pop() || "";
+          urlLabel = tail ? `${u.hostname}/${tail}` : u.hostname;
+        } catch (_) {}
+        await addCustomCoverFromBlob(fetched.blob, "手动添加 · 网络图片", urlLabel, fetched.finalUrl);
+      } catch (err) {
+        showCustomCoverStatus(`❌ ${(err && err.message) || String(err)}`, "error");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+
+    if ($("btnFetchCustomCoverUrl")) {
+      $("btnFetchCustomCoverUrl").addEventListener("click", runCustomCoverUrlFetch);
+    }
+    if ($("customCoverUrlInput")) {
+      $("customCoverUrlInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runCustomCoverUrlFetch();
+        }
+      });
+    }
+    if ($("btnCustomCoverPickFile") && $("customCoverFileInput")) {
+      $("btnCustomCoverPickFile").addEventListener("click", () => $("customCoverFileInput").click());
+      $("customCoverFileInput").addEventListener("change", async (e) => {
+        const file = e.target.files && e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        try {
+          await addCustomCoverFromBlob(file, "手动添加 · 本地文件", file.name || "本地图片");
+        } catch (err) {
+          showCustomCoverStatus(`❌ ${(err && err.message) || String(err)}`, "error");
+        }
+      });
+    }
+    if ($("btnCustomCoverClipboard")) {
+      $("btnCustomCoverClipboard").addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const nav = (uiWin && uiWin.navigator) || navigator;
+        if (!nav || !nav.clipboard || typeof nav.clipboard.read !== "function") {
+          showCustomCoverStatus("当前浏览器不支持按钮直读剪贴板，请直接按 Ctrl+V 粘贴图片。", "error");
+          return;
+        }
+        try {
+          const items = await nav.clipboard.read();
+          for (const item of items) {
+            const imgType = (item.types || []).find((t) => /^image\//i.test(t));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              await addCustomCoverFromBlob(blob, "手动添加 · 剪贴板", "剪贴板图片");
+              return;
+            }
+          }
+          showCustomCoverStatus("剪贴板中未检测到图片，请先复制图片或截图后重试。", "error");
+        } catch (err) {
+          showCustomCoverStatus("未能读取剪贴板权限，请直接按键盘 Ctrl+V 粘贴图片。", "error");
+        }
+      });
+    }
+    if ($("customCoverPasteZone")) {
+      const pz = $("customCoverPasteZone");
+      pz.addEventListener("click", () => pz.focus());
+      pz.addEventListener("dragenter", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        pz.classList.add("drag-over");
+      });
+      pz.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        pz.classList.add("drag-over");
+      });
+      pz.addEventListener("dragleave", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        pz.classList.remove("drag-over");
+      });
+      pz.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        pz.classList.remove("drag-over");
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        const imgFile = files.find((f) => f && (/^image\//i.test(f.type || "") || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name || "")));
+        if (!imgFile) {
+          showCustomCoverStatus("拖入的不是图片文件，请拖入 JPG / PNG / WebP / GIF / BMP 图片。", "error");
+          return;
+        }
+        try {
+          await addCustomCoverFromBlob(imgFile, "手动添加 · 本地文件", imgFile.name || "拖入图片");
+        } catch (err) {
+          showCustomCoverStatus(`❌ ${(err && err.message) || String(err)}`, "error");
+        }
+      });
+    }
+
+    const onCustomCoverPaste = async (e) => {
+      const modal = $("customCoverModal");
+      if (!modal || modal.classList.contains("hidden")) return;
+      const cd = e && e.clipboardData;
+      if (!cd) return;
+
+      let imgFile = null;
+      if (cd.items && cd.items.length) {
+        for (const item of Array.from(cd.items)) {
+          if (item && item.kind === "file" && /^image\//i.test(item.type || "")) {
+            imgFile = item.getAsFile();
+            if (imgFile) break;
+          }
+        }
+      }
+      if (!imgFile && cd.files && cd.files.length) {
+        imgFile = Array.from(cd.files).find((f) => f && (/^image\//i.test(f.type || "") || /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(f.name || ""))) || null;
+      }
+
+      if (imgFile) {
+        e.preventDefault();
+        e.stopPropagation();
+        try {
+          await addCustomCoverFromBlob(imgFile, "手动添加 · 剪贴板", imgFile.name || "剪贴板图片");
+        } catch (err) {
+          showCustomCoverStatus(`❌ ${(err && err.message) || String(err)}`, "error");
+        }
+        return;
+      }
+
+      // If user is typing/pasting into the URL input box, allow normal text paste!
+      const path = typeof e.composedPath === "function" ? e.composedPath() : [];
+      const urlInp = $("customCoverUrlInput");
+      if (urlInp && (path.includes(urlInp) || shadow.activeElement === urlInp)) {
+        return;
+      }
+
+      const txt = String(cd.getData("text/plain") || "").trim();
+      if (/^(?:https?:\/\/|data:image\/)/i.test(txt) && urlInp) {
+        e.preventDefault();
+        urlInp.value = txt;
+        await runCustomCoverUrlFetch();
+      } else {
+        showCustomCoverStatus("剪贴板中未检测到图片文件，请复制图片或截图后再按 Ctrl+V，或将图片链接粘贴到方式③。", "error");
+      }
+    };
+    window.addEventListener("paste", onCustomCoverPaste, true);
+    if (uiWin !== window) {
+      uiWin.addEventListener("paste", onCustomCoverPaste, true);
+    }
     $("btnOpenSettings").addEventListener("click", openSettingsModal);
     $("btnResetPriority").addEventListener("click", () => {
       state.settingsPriorityDraft = [...DEFAULT_SOURCE_PRIORITY];
@@ -21808,6 +23134,7 @@
 
     $("btnCancelAutofillUnlinked").addEventListener("click", () => {
       $("unlinkedWarnModal").classList.add("hidden");
+      $("wbOverlay").classList.remove("hidden");
       const target = state.warnScrollTarget === "audio" ? $("tracksBody") : $("albumArtistsList");
       if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
     });
@@ -21824,6 +23151,7 @@
 
     $("btnCloseOversizedBlock").addEventListener("click", () => {
       $("oversizedBlockModal").classList.add("hidden");
+      $("wbOverlay").classList.remove("hidden");
       const scrollMap = {
         title: { el: $("fTitle"), focus: true },
         type: { el: $("fType"), focus: true },
@@ -21848,7 +23176,7 @@
       if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
     });
 
-    const modalIds = ["artistModal", "settingsModal", "trackGenreModal", "langPickerModal", "subtitlePresetModal", "unlinkedWarnModal", "oversizedBlockModal", "updateNoticeModal"];
+    const modalIds = ["artistModal", "settingsModal", "trackGenreModal", "langPickerModal", "subtitlePresetModal", "unlinkedWarnModal", "oversizedBlockModal", "updateNoticeModal", "customCoverModal"];
     $("closeArtistModal").addEventListener("click", closeArtistModal);
     $("closeSettingsModal").addEventListener("click", () => $("settingsModal").classList.add("hidden"));
     $("closeTrackGenreModal").addEventListener("click", () => $("trackGenreModal").classList.add("hidden"));
@@ -21857,6 +23185,7 @@
     $("closeUnlinkedWarnModal").addEventListener("click", () => $("unlinkedWarnModal").classList.add("hidden"));
     $("closeOversizedBlockModal").addEventListener("click", () => $("oversizedBlockModal").classList.add("hidden"));
     $("closeUpdateNoticeModal").addEventListener("click", () => $("updateNoticeModal").classList.add("hidden"));
+    $("closeCustomCoverModal").addEventListener("click", closeCustomCoverModal);
 
     modalIds.forEach((id) => {
       const el = $(id);
@@ -21867,6 +23196,7 @@
       el.addEventListener("click", (e) => {
         if (downOnBackdrop && e.target === el) {
           if (id === "artistModal") closeArtistModal();
+          else if (id === "customCoverModal") closeCustomCoverModal();
           else el.classList.add("hidden");
         }
         downOnBackdrop = false;
@@ -21878,6 +23208,7 @@
         modalIds.forEach((id) => {
           if (!$(id).classList.contains("hidden")) {
             if (id === "artistModal") closeArtistModal();
+            else if (id === "customCoverModal") closeCustomCoverModal();
             else $(id).classList.add("hidden");
             closedModal = true;
           }
@@ -21894,10 +23225,12 @@
       window.addEventListener("pagehide", () => {
         try { setAutofillShieldActive(false); } catch (_) {}
         try { uiWin.removeEventListener("keydown", onKeyDown); } catch (_) {}
+        try { uiWin.removeEventListener("paste", onCustomCoverPaste, true); } catch (_) {}
       });
     } else {
       window.addEventListener("pagehide", () => {
         try { setAutofillShieldActive(false); } catch (_) {}
+        try { window.removeEventListener("paste", onCustomCoverPaste, true); } catch (_) {}
       });
     }
     // Auto-handoff from NCM Resource Checker (?ncmAutoUrl=... or ?ncmAutoAlbum=...&ncmAutoArtist=...)
