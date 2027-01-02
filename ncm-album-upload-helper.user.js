@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.1.0
+// @version      2.1.1
 // @description  上传前网易云曲库查重检测 + 多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理与自定义封面添加 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -726,7 +726,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.1.0";
+  const SCRIPT_VERSION = "2.1.1";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -14512,6 +14512,7 @@
     .ncm-exist-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .ncm-exist-title { font-size: 13.5px; font-weight: 700; color: #0f172a; word-break: break-word; }
     .ncm-exist-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #475569; }
+    .ncm-exist-bottom-row { display: flex; align-items: center; justify-content: space-between; gap: 6px 10px; flex-wrap: wrap; margin-top: 2px; }
     .ncm-exist-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .ncm-exist-pill {
       display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
@@ -14524,7 +14525,7 @@
     .ncm-exist-pill.blue { background: #dbeafe; color: #1e40af; border-color: #93c5fd; }
     .ncm-exist-pill.purple { background: #f3e8ff; color: #6b21a8; border-color: #d8b4fe; }
     .ncm-exist-pill.slate { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
-    .ncm-exist-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+    .ncm-exist-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-left: auto; }
     .ncm-exist-actions a.btn { text-decoration: none; }
     .ncm-exist-tracks-wrap {
       border-top: 1px dashed #e2e8f0; padding-top: 7px; max-height: 230px; overflow-y: auto;
@@ -15402,9 +15403,10 @@
     }
     .cover-remove-btn:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
     .cover-add-card {
+      align-self: stretch;
       border: 2px dashed #94a3b8; border-radius: 8px; background: #f8fafc;
       cursor: pointer; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      gap: 8px; padding: 14px 10px; min-height: 204px; text-align: center;
+      gap: 8px; padding: 14px 10px; min-height: 222px; text-align: center;
       transition: border-color 0.15s, background 0.15s, transform 0.15s;
       user-select: none; outline: none;
     }
@@ -15424,6 +15426,37 @@
     .cover-add-title { font-size: 12.5px; font-weight: 700; color: #334155; }
     .cover-add-card:hover .cover-add-title { color: #be123c; }
     .cover-add-sub { font-size: 11px; color: #64748b; line-height: 1.4; }
+    .custom-cover-layout {
+      display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 16px; align-items: stretch;
+    }
+    @media (max-width: 720px) {
+      .custom-cover-layout { grid-template-columns: 1fr; }
+    }
+    .custom-cover-inputs-col { display: flex; flex-direction: column; min-width: 0; }
+    .custom-cover-preview-col {
+      display: flex; flex-direction: column; min-width: 0;
+      padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc;
+    }
+    .custom-cover-preview-box {
+      width: 100%; aspect-ratio: 1 / 1; border: 2px dashed #cbd5e1; border-radius: 8px;
+      background: #fff; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; text-align: center; padding: 8px; color: #94a3b8; font-size: 12px; line-height: 1.5;
+    }
+    .custom-cover-preview-box.has-image { border-style: solid; border-color: #3b82f6; background: #f1f5f9; padding: 0; }
+    .custom-cover-preview-box.is-blocked { border-style: solid; border-color: #dc2626; background: #fef2f2; padding: 0; }
+    .custom-cover-preview-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .custom-cover-preview-meta { margin-top: 8px; font-size: 12px; color: #475569; line-height: 1.5; word-break: break-word; }
+    .custom-cover-preview-badge {
+      display: inline-block; margin-top: 4px; padding: 2px 7px; border-radius: 999px;
+      font-size: 11px; font-weight: 600; line-height: 1.4;
+    }
+    .custom-cover-preview-badge.ok { background: #dcfce7; color: #166534; }
+    .custom-cover-preview-badge.warn { background: #fef3c7; color: #92400e; }
+    .custom-cover-preview-badge.blocked { background: #fee2e2; color: #991b1b; }
+    .custom-cover-footer {
+      margin-top: 14px; padding-top: 12px; border-top: 1px solid #e2e8f0;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
     .custom-cover-section {
       padding: 12px 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc;
       margin-bottom: 10px;
@@ -15432,7 +15465,7 @@
     .custom-cover-sec-title { font-size: 13px; font-weight: 700; color: #0f172a; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
     .custom-cover-paste-zone {
       border: 2px dashed #94a3b8; border-radius: 8px; background: #fff;
-      padding: 18px 14px; text-align: center; color: #475569; font-size: 12.5px; line-height: 1.6;
+      padding: 14px 12px; text-align: center; color: #475569; font-size: 12.5px; line-height: 1.6;
       transition: border-color 0.15s, background 0.15s;
       cursor: pointer; outline: none;
     }
@@ -15689,7 +15722,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.0</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.1</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -16302,36 +16335,54 @@
 
     <!-- Custom Cover Add Modal -->
     <div id="customCoverModal" class="modal hidden">
-      <div class="modal-shell" style="max-width:540px;">
+      <div class="modal-shell" style="max-width:780px;">
         <button type="button" class="modal-close-outer" id="closeCustomCoverModal">✕</button>
         <div class="modal-content">
           <div class="modal-header"><h3>🖼️ 自行添加专辑封面</h3></div>
-          <div class="custom-cover-section">
-            <div class="custom-cover-sec-title">① 直接 Ctrl+V 粘贴图片文件</div>
-            <div id="customCoverPasteZone" class="custom-cover-paste-zone" tabindex="0">
-              <div>复制图片或截图后，直接按 <span class="custom-cover-kbd">Ctrl</span> + <span class="custom-cover-kbd">V</span> 粘贴即可导入</div>
-              <div style="font-size:11.5px;color:#64748b;margin-top:4px;">也支持将电脑中的图片直接拖拽到此虚线框内</div>
-              <div style="margin-top:8px;">
-                <button id="btnCustomCoverClipboard" type="button" class="btn btn-secondary btn-xs">📋 从剪贴板读取图片</button>
+          <div class="custom-cover-layout">
+            <div class="custom-cover-inputs-col">
+              <div class="custom-cover-section">
+                <div class="custom-cover-sec-title">① 直接 Ctrl+V 粘贴图片文件</div>
+                <div id="customCoverPasteZone" class="custom-cover-paste-zone" tabindex="0">
+                  <div>复制图片或截图后，直接按 <span class="custom-cover-kbd">Ctrl</span> + <span class="custom-cover-kbd">V</span> 粘贴预览</div>
+                  <div style="font-size:11.5px;color:#64748b;margin-top:4px;">也支持将电脑中的图片直接拖拽到此虚线框内</div>
+                  <div style="margin-top:8px;">
+                    <button id="btnCustomCoverClipboard" type="button" class="btn btn-secondary btn-xs">📋 从剪贴板读取图片</button>
+                  </div>
+                </div>
               </div>
+              <div class="custom-cover-section">
+                <div class="custom-cover-sec-title">② 添加本地计算机文件</div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <input id="customCoverFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/*" class="hidden" />
+                  <button id="btnCustomCoverPickFile" type="button" class="btn btn-secondary btn-sm">📁 选择本地图片文件</button>
+                  <span style="font-size:12px;color:#64748b;">支持 JPG / PNG / WebP / BMP / GIF</span>
+                </div>
+              </div>
+              <div class="custom-cover-section">
+                <div class="custom-cover-sec-title">③ 添加图片 Web 链接进行解析</div>
+                <div class="search-bar" style="gap:8px;">
+                  <input id="customCoverUrlInput" type="url" placeholder="粘贴图片直链（如 https://.../cover.jpg），按 Enter 解析" />
+                  <button id="btnFetchCustomCoverUrl" type="button" class="btn btn-primary btn-sm">🔗 解析图片</button>
+                </div>
+              </div>
+              <div id="customCoverStatus" class="custom-cover-status hidden"></div>
+            </div>
+            <div class="custom-cover-preview-col">
+              <div class="custom-cover-sec-title" style="margin-bottom:8px;">封面预览</div>
+              <div id="customCoverPreviewBox" class="custom-cover-preview-box">
+                <span>在左侧粘贴、选择本地文件或解析图片链接后，将在此显示预览</span>
+              </div>
+              <div id="customCoverPreviewMeta" class="custom-cover-preview-meta"></div>
             </div>
           </div>
-          <div class="custom-cover-section">
-            <div class="custom-cover-sec-title">② 添加本地计算机文件</div>
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <input id="customCoverFileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/*" class="hidden" />
-              <button id="btnCustomCoverPickFile" type="button" class="btn btn-secondary btn-sm">📁 选择本地图片文件</button>
-              <span style="font-size:12px;color:#64748b;">支持 JPG / PNG / WebP / BMP / GIF，添加后自动转为 1:1 合规封面</span>
+          <div class="custom-cover-footer">
+            <button id="btnClearCustomCoverDraft" type="button" class="btn btn-ghost btn-sm hidden">🧹 清空当前预览</button>
+            <div style="margin-left:auto;display:flex;align-items:center;gap:8px;">
+              <button id="btnCancelCustomCover" type="button" class="btn btn-secondary btn-sm">取消</button>
+              <button id="btnConfirmCustomCover" type="button" class="btn btn-primary btn-sm" disabled>✓ 确定添加封面</button>
             </div>
           </div>
-          <div class="custom-cover-section">
-            <div class="custom-cover-sec-title">③ 添加图片 Web 链接进行解析</div>
-            <div class="search-bar" style="gap:8px;">
-              <input id="customCoverUrlInput" type="url" placeholder="粘贴图片直链（如 https://.../cover.jpg），按 Enter 解析" />
-              <button id="btnFetchCustomCoverUrl" type="button" class="btn btn-primary btn-sm">🔗 解析图片</button>
-            </div>
-          </div>
-          <div id="customCoverStatus" class="custom-cover-status hidden"></div>
         </div>
       </div>
     </div>
@@ -16404,6 +16455,7 @@
       webCovers: [],
       localCovers: [],
       customCovers: [],
+      customCoverDraft: null,
       selectedCover: null,
       processedCover: null,
       coverMode: "auto",
@@ -18310,19 +18362,21 @@
                     ${m.company ? `<span>厂牌：${escapeHtml(m.company)}</span>` : ""}
                     <span>${escapeHtml(trackMatchText)}</span>
                   </div>
-                  <div class="ncm-exist-badges">
-                    ${renderNcmExistPlayabilityPill(m.playability)}
-                    <span class="ncm-exist-pill slate">最高音质：${escapeHtml((m.playability && m.playability.bestQualityLabel) || "-")}</span>
-                    ${renderNcmExistSourcePill(m.playability)}
-                    ${subCountHtml}
-                    ${commentCountHtml}
-                    ${m.matchedUnderAlias ? `<span class="ncm-exist-pill purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
-                  </div>
-                  <div class="ncm-exist-actions">
-                    <a href="${escapeHtml(m.webUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-xs">🌐 网页打开专辑</a>
-                    ${m.artistWebUrl ? `<a href="${escapeHtml(m.artistWebUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">👤 网易云艺人页</a>` : ""}
-                    <a href="${escapeHtml(switchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" title="打开该专辑的网易云资料修改页（可配合自动换源助手一键换源/改资料）">🛠️ 去换源/改资料</a>
-                    <button type="button" class="btn btn-ghost btn-xs" data-ncm-tracks-toggle="${idx}">📋 展开曲目对照</button>
+                  <div class="ncm-exist-bottom-row">
+                    <div class="ncm-exist-badges">
+                      ${renderNcmExistPlayabilityPill(m.playability)}
+                      <span class="ncm-exist-pill slate">最高音质：${escapeHtml((m.playability && m.playability.bestQualityLabel) || "-")}</span>
+                      ${renderNcmExistSourcePill(m.playability)}
+                      ${subCountHtml}
+                      ${commentCountHtml}
+                      ${m.matchedUnderAlias ? `<span class="ncm-exist-pill purple">成员/化名归属：${escapeHtml(m.aliasHint)}</span>` : ""}
+                    </div>
+                    <div class="ncm-exist-actions">
+                      <a href="${escapeHtml(m.webUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-xs">🌐 网页打开专辑</a>
+                      ${m.artistWebUrl ? `<a href="${escapeHtml(m.artistWebUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">👤 网易云艺人页</a>` : ""}
+                      <a href="${escapeHtml(switchUrl)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs" title="打开该专辑的网易云资料修改页（可配合自动换源助手一键换源/改资料）">🛠️ 去换源/改资料</a>
+                      <button type="button" class="btn btn-ghost btn-xs" data-ncm-tracks-toggle="${idx}">📋 展开曲目对照</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -20183,10 +20237,56 @@
       else if (kind === "ok") box.classList.add("ok");
     }
 
+    function disposeCustomCoverDraft(revokeUrl = true) {
+      const prev = state.customCoverDraft;
+      state.customCoverDraft = null;
+      if (revokeUrl && prev && prev.preview_url && String(prev.preview_url).startsWith("blob:")) {
+        try { URL.revokeObjectURL(prev.preview_url); } catch (_) {}
+      }
+    }
+
+    function renderCustomCoverDraftPreview() {
+      const box = $("customCoverPreviewBox");
+      const meta = $("customCoverPreviewMeta");
+      const confirmBtn = $("btnConfirmCustomCover");
+      const clearBtn = $("btnClearCustomCoverDraft");
+      const draft = state.customCoverDraft;
+      if (!box || !meta) return;
+
+      box.classList.remove("has-image", "is-blocked");
+      if (!draft) {
+        box.innerHTML = `<span>在左侧粘贴、选择本地文件或解析图片链接后，将在此显示预览</span>`;
+        meta.innerHTML = "";
+        if (confirmBtn) confirmBtn.disabled = true;
+        if (clearBtn) clearBtn.classList.add("hidden");
+        return;
+      }
+
+      const resEval = evaluateCoverResolution(draft.width, draft.height);
+      const allowed = !!resEval.allowed;
+      box.classList.add(allowed ? "has-image" : "is-blocked");
+      box.innerHTML = `<img src="${escapeHtml(draft.preview_url)}" alt="自定义封面预览" />`;
+      const badgeHtml = !allowed
+        ? `<div class="custom-cover-preview-badge blocked">⛔ ${escapeHtml(resEval.message)}</div>`
+        : resEval.level === "warn"
+        ? `<div class="custom-cover-preview-badge warn">⚠️ ${escapeHtml(resEval.message)}</div>`
+        : `<div class="custom-cover-preview-badge ok">✅ 分辨率符合上传要求</div>`;
+      const detailLine = draft.label ? `<div style="color:#64748b;font-size:11.5px;">${escapeHtml(draft.label)}</div>` : "";
+      meta.innerHTML = `
+        <div><strong>${escapeHtml(draft.source)}</strong></div>
+        ${detailLine}
+        <div style="margin-top:2px;">分辨率：<strong>${draft.width}×${draft.height}</strong>（比例 ${draft.ratio}:1）</div>
+        ${badgeHtml}`;
+      if (confirmBtn) confirmBtn.disabled = !allowed;
+      if (clearBtn) clearBtn.classList.remove("hidden");
+    }
+
     function openCustomCoverModal() {
+      disposeCustomCoverDraft(true);
       showCustomCoverStatus("");
       if ($("customCoverUrlInput")) $("customCoverUrlInput").value = "";
       if ($("customCoverFileInput")) $("customCoverFileInput").value = "";
+      renderCustomCoverDraftPreview();
       $("customCoverModal").classList.remove("hidden");
       requestAnimationFrame(() => {
         if ($("customCoverPasteZone")) $("customCoverPasteZone").focus();
@@ -20194,13 +20294,15 @@
     }
 
     function closeCustomCoverModal() {
+      disposeCustomCoverDraft(true);
+      renderCustomCoverDraftPreview();
       $("customCoverModal").classList.add("hidden");
       showCustomCoverStatus("");
     }
 
     async function addCustomCoverFromBlob(blob, sourceTitle, detailLabel, origUrl = null) {
       if (!blob) throw new Error("未读取到有效图片数据");
-      showCustomCoverStatus("⏳ 正在解析图片分辨率并加入封面池...");
+      showCustomCoverStatus("⏳ 正在解析图片分辨率并生成预览...");
       const cov = await buildLocalCoverCandidate(blob, sourceTitle, detailLabel);
       cov.isCustom = true;
       if (origUrl) cov.url = origUrl;
@@ -20210,17 +20312,32 @@
         }
         throw new Error("无法解码该图片，请确认文件或链接是有效的图片格式（JPG / PNG / WebP / GIF / BMP）");
       }
+      disposeCustomCoverDraft(true);
+      state.customCoverDraft = cov;
+      renderCustomCoverDraftPreview();
       const resEval = evaluateCoverResolution(cov.width, cov.height);
       if (!resEval.allowed) {
-        if (cov.preview_url) {
-          try { URL.revokeObjectURL(cov.preview_url); } catch (_) {}
-        }
-        throw new Error(`${resEval.message}，请换一张分辨率高于 300×300 的图片`);
+        showCustomCoverStatus(`⛔ ${resEval.message}，请重新粘贴、选择或解析一张分辨率高于 300×300 的图片。`, "error");
+      } else {
+        showCustomCoverStatus(`✅ 已载入预览（${cov.width}×${cov.height}），核对右侧图片无误后点击下方「✓ 确定添加封面」。`, "ok");
       }
-      state.customCovers.push(cov);
-      closeCustomCoverModal();
+    }
+
+    async function confirmCustomCoverDraft() {
+      const draft = state.customCoverDraft;
+      if (!draft) return;
+      const resEval = evaluateCoverResolution(draft.width, draft.height);
+      if (!resEval.allowed) {
+        showCustomCoverStatus(`⛔ ${resEval.message}，不允许使用。`, "error");
+        return;
+      }
+      state.customCoverDraft = null;
+      state.customCovers.push(draft);
+      $("customCoverModal").classList.add("hidden");
+      showCustomCoverStatus("");
+      renderCustomCoverDraftPreview();
       renderCoverPool();
-      await selectCover(cov, "auto");
+      await selectCover(draft, "auto");
     }
 
     function removeCustomCover(coverId) {
@@ -20367,6 +20484,24 @@
         }
       });
       grid.appendChild(addCard);
+
+      // Sync "+ 自行添加封面" card height to match neighboring cover cards exactly (both same-row and wrapped new-row)
+      requestAnimationFrame(() => {
+        const items = Array.from(grid.querySelectorAll(".cover-item"));
+        if (!items.length || !addCard.isConnected) return;
+        const sameRowItems = items.filter((el) => Math.abs(el.offsetTop - addCard.offsetTop) < 4);
+        if (sameRowItems.length) {
+          // CSS align-self: stretch tracks exact row height dynamically without locking on resize
+          addCard.style.minHeight = "0";
+          addCard.style.height = "";
+          return;
+        }
+        const refHeights = items.map((el) => Math.round(el.getBoundingClientRect().height)).filter((h) => h > 100);
+        if (refHeights.length) {
+          addCard.style.minHeight = `${Math.min(...refHeights)}px`;
+          addCard.style.height = "";
+        }
+      });
 
       if (coverFloatSource === "pool" && !grid.querySelector(".cover-hover-pill:hover")) {
         hideCoverFloatPreview();
@@ -22518,19 +22653,6 @@
 
         renderPreImportBar();
         renderCoverPool();
-
-        // Trigger NetEase resource existence check right after local folder import
-        const checkAlb = $("searchAlbum").value.trim() || (state.localProfile && state.localProfile.album) || "";
-        const checkArt = $("searchArtist").value.trim() || (state.localProfile && state.localProfile.artist) || "";
-        if (checkAlb) {
-          void runNcmResourceCheck({
-            trigger: "local",
-            album: checkAlb,
-            artists: splitArtistQueryForNcmCheck(checkArt),
-            year: (state.localProfile && state.localProfile.year) || "",
-            tracks: buildLocalTracksForNcmCheck(),
-          });
-        }
       } catch (err) {
         alert("扫描本地文件夹失败：" + err.message);
         renderPreImportBar();
@@ -22817,6 +22939,22 @@
 
     if ($("btnFetchCustomCoverUrl")) {
       $("btnFetchCustomCoverUrl").addEventListener("click", runCustomCoverUrlFetch);
+    }
+    if ($("btnConfirmCustomCover")) {
+      $("btnConfirmCustomCover").addEventListener("click", () => {
+        void confirmCustomCoverDraft();
+      });
+    }
+    if ($("btnCancelCustomCover")) {
+      $("btnCancelCustomCover").addEventListener("click", closeCustomCoverModal);
+    }
+    if ($("btnClearCustomCoverDraft")) {
+      $("btnClearCustomCoverDraft").addEventListener("click", () => {
+        disposeCustomCoverDraft(true);
+        renderCustomCoverDraftPreview();
+        showCustomCoverStatus("");
+        if ($("customCoverPasteZone")) $("customCoverPasteZone").focus();
+      });
     }
     if ($("customCoverUrlInput")) {
       $("customCoverUrlInput").addEventListener("keydown", (e) => {

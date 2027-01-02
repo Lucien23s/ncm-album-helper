@@ -7,7 +7,7 @@
 
 [![Browser](https://img.shields.io/badge/Browser-Chrome%20%7C%20Edge-4285F4?style=flat-square&logo=googlechrome&logoColor=white)](https://www.tampermonkey.net/)
 [![Userscript](https://img.shields.io/badge/Engine-Tampermonkey%20%7C%20Violentmonkey-00485B?style=flat-square&logo=tampermonkey&logoColor=white)](https://www.tampermonkey.net/)
-[![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.1.0-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
+[![Upload Helper](https://img.shields.io/badge/%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-v2.1.1-E60026?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js)
 [![Resource Checker](https://img.shields.io/badge/%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-v1.2.5-2563EB?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js)
 [![Source Switcher](https://img.shields.io/badge/%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-v1.4.6-16A34A?style=flat-square)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js)
 
@@ -26,7 +26,7 @@
 
 | 脚本模块 | 适用场景与生效页面 | 版本 | 一键安装 |
 | :--- | :--- | :---: | :---: |
-| **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.1.0` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
+| **🎵 专辑上传助手**<br>`ncm-album-upload-helper.user.js` | **补全缺失专辑**<br>网易云「添加专辑」页 · 歌手页 · 贡献中心 | `v2.1.1` | [![安装专辑上传助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E4%B8%93%E8%BE%91%E4%B8%8A%E4%BC%A0%E5%8A%A9%E6%89%8B-E60026?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js) |
 | **🔍 资源检测助手**<br>`ncm-resource-checker.user.js` | **站外查收录 / 听歌 / 收藏**<br>Discogs · RYM · Bandcamp · Spotify · AOTY | `v1.2.5` | [![安装资源检测助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%B5%84%E6%BA%90%E6%A3%80%E6%B5%8B%E5%8A%A9%E6%89%8B-2563EB?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-resource-checker.user.js) |
 | **🔄 自动换源与批量修改助手**<br>`ncm-source-switcher.user.js` | **升级无损 / 修错源 / 调曲序分碟 / 重复报重**<br>网易云「专辑/单曲资料修改」与「重复专辑报错」页 | `v1.4.6` | [![安装自动换源助手](https://img.shields.io/badge/%E7%82%B9%E5%87%BB%E5%AE%89%E8%A3%85-%E8%87%AA%E5%8A%A8%E6%8D%A2%E6%BA%90%E5%8A%A9%E6%89%8B-16A34A?style=for-the-badge&logo=tampermonkey&logoColor=white)](https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-source-switcher.user.js) |
 
@@ -62,7 +62,7 @@
 ### 2. 🎵 专辑上传助手（查首版 · 配本地无损 · 规范化 · 自动填表）
 
 - **上传前自动网易云曲库查重**：
-  - 导入本地音频文件夹、点击检索资料或解析专辑直链时，自动复用资源检测核心引擎检索网易云曲库，第一时间提示是否已有收录、可听权限、最高音质与逐首曲目对照，并支持跨语种/化名补搜与一键跳转「去换源/改资料」，避免重复白传。
+  - 点击「检索资料」或解析专辑直链时，与七大参考平台并行触发网易云曲库查重（复用资源检测核心逻辑），第一时间提示是否已有收录、可听权限、最高音质与逐首曲目对照，并支持跨语种/化名补搜与一键跳转「去换源/改资料」，避免重复白传。
 - **七大平台并发查首版 + 直链解析**：
   - 并发检索 **Discogs**（自动锁定 Master `main_release` 首版）、**Bandcamp**、**Spotify**、**YouTube Music**、**Apple Music**（跨 US / JP / CN / GB / DE 多区自动聚合）、**Deezer**、**MusicBrainz**，展示各平台实时状态并支持单平台一键重试。
   - 支持直接粘贴七大平台直链解析补充，提供字段级 `用`、来源链接 `追加`、整行 `全选用`、专辑介绍引用菜单与影视/游戏原声带副标题模板。
