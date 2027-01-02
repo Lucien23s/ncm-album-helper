@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         网易云音乐专辑上传助手 (NCM Album Upload Helper)
 // @namespace    https://github.com/Lucien23s/ncm-album-upload-helper
-// @version      2.1.1
+// @version      2.1.2
 // @description  上传前网易云曲库查重检测 + 多平台查首版资料(Discogs/Bandcamp/Spotify/YouTube Music/Apple Music/Deezer/MusicBrainz) + 本地无损文件夹匹配 + 1:1封面处理与自定义封面添加 + Discogs/RYM曲目规范化 + 全量分页艺人ID绑定 + 一键自动填表（停在提交审核前）
 // @author       Lucien23s
 // @match        https://music.163.com/wiki/add-album*
@@ -36,6 +36,35 @@
 // @connect      music.163.com
 // @connect      music.126.net
 // @connect      raw.githubusercontent.com
+// @connect      githubusercontent.com
+// @connect      bing.net
+// @connect      bing.com
+// @connect      snmc.io
+// @connect      rateyourmusic.com
+// @connect      albumoftheyear.org
+// @connect      qobuz.com
+// @connect      tidal.com
+// @connect      sndcdn.com
+// @connect      fastly.net
+// @connect      wikimedia.org
+// @connect      imgur.com
+// @connect      doubanio.com
+// @connect      gtimg.com
+// @connect      y.qq.com
+// @connect      sinaimg.cn
+// @connect      hdslb.com
+// @connect      fanart.tv
+// @connect      allmusic.com
+// @connect      rovi.com
+// @connect      cloudfront.net
+// @connect      amazonaws.com
+// @connect      akamaized.net
+// @connect      cloudinary.com
+// @connect      twimg.com
+// @connect      fbcdn.net
+// @connect      cdninstagram.com
+// @connect      baidu.com
+// @connect      bdimg.com
 // @connect      *
 // @require      https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/lib/ncm-resource-core.js?v=1.2.2
 // @updateURL    https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js
@@ -726,7 +755,7 @@
     });
   }
 
-  const SCRIPT_VERSION = "2.1.1";
+  const SCRIPT_VERSION = "2.1.2";
   const SCRIPT_UPDATE_URL =
     "https://raw.githubusercontent.com/Lucien23s/ncm-album-helper/main/ncm-album-upload-helper.user.js";
 
@@ -1248,6 +1277,101 @@
     return new Blob([decodeURIComponent(payload)], { type: mime });
   }
 
+  const EXPLICIT_CONNECT_DOMAINS = [
+    "discogs.com", "bandcamp.com", "bcbits.com", "music.youtube.com", "googleusercontent.com",
+    "ytimg.com", "itunes.apple.com", "music.apple.com", "mzstatic.com", "api.deezer.com",
+    "dzcdn.net", "musicbrainz.org", "coverartarchive.org", "archive.org", "spotify.com",
+    "scdn.co", "spotifycdn.com", "music.163.com", "music.126.net", "githubusercontent.com",
+    "bing.net", "bing.com", "snmc.io", "rateyourmusic.com", "albumoftheyear.org",
+    "qobuz.com", "tidal.com", "sndcdn.com", "fastly.net", "wikimedia.org", "imgur.com",
+    "doubanio.com", "gtimg.com", "y.qq.com", "sinaimg.cn", "hdslb.com", "fanart.tv",
+    "allmusic.com", "rovi.com", "cloudfront.net", "amazonaws.com", "akamaized.net",
+    "cloudinary.com", "twimg.com", "fbcdn.net", "cdninstagram.com", "baidu.com", "bdimg.com",
+  ];
+
+  function isHostInExplicitConnectList(hostname) {
+    const h = String(hostname || "").toLowerCase().trim();
+    if (!h) return false;
+    return EXPLICIT_CONNECT_DOMAINS.some((d) => h === d || h.endsWith("." + d));
+  }
+
+  async function tryFetchCustomCoverViaBrowserCors(url) {
+    // Path 1: Native fetch(mode: "cors") — zero Tampermonkey popup when target host sends CORS headers
+    if (typeof fetch === "function") {
+      const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 9000) : null;
+      try {
+        const resp = await fetch(url, {
+          mode: "cors",
+          credentials: "omit",
+          referrerPolicy: "no-referrer",
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (resp && resp.ok) {
+          const buf = await resp.arrayBuffer();
+          const ct = resp.headers ? resp.headers.get("content-type") || "" : "";
+          const mime = detectImageMimeFromBuffer(buf, ct ? `content-type: ${ct}` : "");
+          if (mime && buf && buf.byteLength) {
+            const blob = new Blob([buf], { type: mime });
+            const { img, url: objUrl } = await loadImageFromBlob(blob);
+            const w = img.naturalWidth;
+            const h = img.naturalHeight;
+            URL.revokeObjectURL(objUrl);
+            if (w > 0 && h > 0) {
+              return { blob, finalUrl: resp.url || url, width: w, height: h };
+            }
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+
+    // Path 2: Native <img crossOrigin="anonymous"> + Canvas export — also zero Tampermonkey popup
+    try {
+      const loaded = await new Promise((resolve, reject) => {
+        const img = new Image();
+        let done = false;
+        const t = setTimeout(() => {
+          if (done) return;
+          done = true;
+          reject(new Error("timeout"));
+        }, 9000);
+        img.crossOrigin = "anonymous";
+        img.referrerPolicy = "no-referrer";
+        img.onload = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          resolve(img);
+        };
+        img.onerror = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(t);
+          reject(new Error("img error"));
+        };
+        img.src = url;
+      });
+      const w = loaded.naturalWidth;
+      const h = loaded.naturalHeight;
+      if (w > 0 && h > 0) {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(loaded, 0, 0);
+        const blob = await new Promise((resolve) => c.toBlob((b) => resolve(b), "image/png"));
+        if (blob && blob.size > 0) {
+          return { blob, finalUrl: url, width: w, height: h };
+        }
+      }
+    } catch (_) {}
+
+    return null;
+  }
+
   async function fetchCustomCoverFromUrl(rawUrl, _depth = 0) {
     const trimmed = String(rawUrl || "").trim();
     if (!trimmed) throw new Error("请输入图片链接");
@@ -1269,6 +1393,13 @@
     }
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
       throw new Error("仅支持 http:// 或 https:// 图片链接");
+    }
+
+    // For domains not explicitly declared in @connect, try browser-native CORS fetch first
+    // so we avoid triggering Tampermonkey's cross-origin confirmation tab whenever possible!
+    if (!isHostInExplicitConnectList(parsedUrl.hostname)) {
+      const nativeHit = await tryFetchCustomCoverViaBrowserCors(trimmed);
+      if (nativeHit) return nativeHit;
     }
 
     const attempts = [
@@ -1335,7 +1466,7 @@
       }
     }
 
-    throw lastErr || new Error("解析图片链接失败，请确认链接可公开访问");
+    throw lastErr || new Error("解析图片链接失败，可尝试右键复制图片后直接按 Ctrl+V 粘贴");
   }
 
   function safeJsonParse(text) {
@@ -15402,6 +15533,19 @@
       transition: background 0.14s, color 0.14s, border-color 0.14s;
     }
     .cover-remove-btn:hover { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .cover-custom-actions {
+      display: flex; align-items: center; gap: 5px; margin-top: 6px; padding-top: 5px;
+      border-top: 1px dashed #e2e8f0;
+    }
+    .cover-custom-btn {
+      flex: 1; padding: 2px 5px; border-radius: 5px; border: 1px solid #cbd5e1;
+      background: #f8fafc; color: #334155; font-size: 10.5px; font-weight: 600;
+      line-height: 1.45; cursor: pointer; white-space: nowrap; text-align: center;
+      transition: background 0.14s, color 0.14s, border-color 0.14s;
+    }
+    .cover-custom-btn.replace:hover { background: #eff6ff; border-color: #3b82f6; color: #1d4ed8; }
+    .cover-custom-btn.delete { flex: 0 0 auto; padding: 2px 7px; color: #64748b; }
+    .cover-custom-btn.delete:hover { background: #fef2f2; border-color: #f87171; color: #dc2626; }
     .cover-add-card {
       align-self: stretch;
       border: 2px dashed #94a3b8; border-radius: 8px; background: #f8fafc;
@@ -15722,7 +15866,7 @@
             <div class="brand">
               <span class="dot"></span>
               <h1>网易云音乐专辑上传助手</h1>
-              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.1</button>
+              <button id="wbVersionBadge" type="button" class="version-badge" title="点击检查脚本更新">版本号：2.1.2</button>
               <span class="author-contact">作者联系方式（B站/小红书/网易云）：我有麒麟腿</span>
             </div>
             <div class="topbar-actions">
@@ -16338,7 +16482,7 @@
       <div class="modal-shell" style="max-width:780px;">
         <button type="button" class="modal-close-outer" id="closeCustomCoverModal">✕</button>
         <div class="modal-content">
-          <div class="modal-header"><h3>🖼️ 自行添加专辑封面</h3></div>
+          <div class="modal-header"><h3 id="customCoverModalTitle">🖼️ 自行添加专辑封面</h3></div>
           <div class="custom-cover-layout">
             <div class="custom-cover-inputs-col">
               <div class="custom-cover-section">
@@ -16456,6 +16600,7 @@
       localCovers: [],
       customCovers: [],
       customCoverDraft: null,
+      editingCustomCoverId: null,
       selectedCover: null,
       processedCover: null,
       coverMode: "auto",
@@ -20281,8 +20426,16 @@
       if (clearBtn) clearBtn.classList.remove("hidden");
     }
 
-    function openCustomCoverModal() {
+    function openCustomCoverModal(replaceCoverId = null) {
       disposeCustomCoverDraft(true);
+      state.editingCustomCoverId = replaceCoverId || null;
+      const isReplace = !!state.editingCustomCoverId;
+      if ($("customCoverModalTitle")) {
+        $("customCoverModalTitle").textContent = isReplace ? "🖼️ 重新选择专辑封面" : "🖼️ 自行添加专辑封面";
+      }
+      if ($("btnConfirmCustomCover")) {
+        $("btnConfirmCustomCover").textContent = isReplace ? "✓ 确定替换封面" : "✓ 确定添加封面";
+      }
       showCustomCoverStatus("");
       if ($("customCoverUrlInput")) $("customCoverUrlInput").value = "";
       if ($("customCoverFileInput")) $("customCoverFileInput").value = "";
@@ -20295,6 +20448,7 @@
 
     function closeCustomCoverModal() {
       disposeCustomCoverDraft(true);
+      state.editingCustomCoverId = null;
       renderCustomCoverDraftPreview();
       $("customCoverModal").classList.add("hidden");
       showCustomCoverStatus("");
@@ -20316,10 +20470,11 @@
       state.customCoverDraft = cov;
       renderCustomCoverDraftPreview();
       const resEval = evaluateCoverResolution(cov.width, cov.height);
+      const confirmLabel = state.editingCustomCoverId ? "✓ 确定替换封面" : "✓ 确定添加封面";
       if (!resEval.allowed) {
         showCustomCoverStatus(`⛔ ${resEval.message}，请重新粘贴、选择或解析一张分辨率高于 300×300 的图片。`, "error");
       } else {
-        showCustomCoverStatus(`✅ 已载入预览（${cov.width}×${cov.height}），核对右侧图片无误后点击下方「✓ 确定添加封面」。`, "ok");
+        showCustomCoverStatus(`✅ 已载入预览（${cov.width}×${cov.height}），核对右侧图片无误后点击下方「${confirmLabel}」。`, "ok");
       }
     }
 
@@ -20331,8 +20486,23 @@
         showCustomCoverStatus(`⛔ ${resEval.message}，不允许使用。`, "error");
         return;
       }
+      const replaceId = state.editingCustomCoverId;
       state.customCoverDraft = null;
-      state.customCovers.push(draft);
+      state.editingCustomCoverId = null;
+      if (replaceId) {
+        const idx = state.customCovers.findIndex((c) => c && c.id === replaceId);
+        if (idx >= 0) {
+          const oldCov = state.customCovers[idx];
+          if (oldCov && oldCov.preview_url && String(oldCov.preview_url).startsWith("blob:")) {
+            try { URL.revokeObjectURL(oldCov.preview_url); } catch (_) {}
+          }
+          state.customCovers[idx] = draft;
+        } else {
+          state.customCovers.push(draft);
+        }
+      } else {
+        state.customCovers.push(draft);
+      }
       $("customCoverModal").classList.add("hidden");
       showCustomCoverStatus("");
       renderCustomCoverDraftPreview();
@@ -20423,11 +20593,11 @@
           <div class="cover-info">
             <div class="cover-source-row">
               <div class="cover-source" title="${escapeHtml(c.source)}">${escapeHtml(c.source)}</div>
-              ${c.isCustom ? `<button type="button" class="cover-remove-btn" title="移除该手动添加的封面" aria-label="移除该封面">✕</button>` : ""}
             </div>
             ${editionText ? `<div class="cover-edition" title="${escapeHtml(editionText)}">${escapeHtml(editionText)}</div>` : ""}
             <div class="cover-dims">${escapeHtml(dims)}</div>
             ${warnMsg ? `<div class="${warnCls}">${escapeHtml(warnMsg)}</div>` : ""}
+            ${c.isCustom ? `<div class="cover-custom-actions"><button type="button" class="cover-custom-btn replace" title="重新选择图片以替换此封面">🔄 重新选择</button><button type="button" class="cover-custom-btn delete" title="移除该手动添加的封面">✕ 删除</button></div>` : ""}
           </div>`;
         const thumbWrap = item.querySelector(".cover-thumb-wrap");
         const hoverPill = item.querySelector(".cover-hover-pill");
@@ -20443,7 +20613,15 @@
           hoverPill.addEventListener("focus", openPreview);
           hoverPill.addEventListener("blur", hideCoverFloatPreview);
         }
-        const removeBtn = item.querySelector(".cover-remove-btn");
+        const replaceBtn = item.querySelector(".cover-custom-btn.replace");
+        if (replaceBtn) {
+          replaceBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            hideCoverFloatPreview();
+            openCustomCoverModal(c.id);
+          });
+        }
+        const removeBtn = item.querySelector(".cover-custom-btn.delete");
         if (removeBtn) {
           removeBtn.addEventListener("click", (ev) => {
             ev.stopPropagation();
